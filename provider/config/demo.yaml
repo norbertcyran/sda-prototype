@@ -1,0 +1,30 @@
+# Demo config for the kwok provider: what it can provision, what nodes look
+# like and what they cost. The published capacity objects and the nodes the
+# provider creates are both rendered from this file.
+zones: [zone-a, zone-b]
+
+instanceTypes:
+- {name: s-2, cpu: "2", memory: 8Gi, price: 0.10}
+- {name: s-4, cpu: "4", memory: 16Gi, price: 0.20}
+- {name: s-8, cpu: "8", memory: 32Gi, price: 0.40}
+
+pools:
+# Untainted on-demand capacity in both zones.
+- name: general
+  instanceTypes: [s-2, s-4, s-8]
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s
+
+# Cheaper spot capacity, but tainted: only pods that tolerate workload=batch
+# can use it. Pods without the toleration must still pick `general`.
+- name: batch
+  instanceTypes: [s-2, s-4, s-8]
+  zones: [zone-a]
+  capacityTypes:
+  - {name: on-demand, priceMultiplier: 1}
+  - {name: spot, priceMultiplier: 0.3}
+  labels: {workload: batch}
+  taints:
+  - {key: workload, value: batch, effect: NoSchedule}
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s

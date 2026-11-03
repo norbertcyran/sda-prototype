@@ -1,0 +1,19 @@
+# Template: hack/run-local.sh fills in __KUBECONFIG__ and __CAPACITY_MODEL__.
+apiVersion: kubescheduler.config.k8s.io/v1
+kind: KubeSchedulerConfiguration
+clientConnection:
+  kubeconfig: __KUBECONFIG__
+leaderElection:
+  leaderElect: false
+profiles:
+- schedulerName: sda-scheduler
+  plugins:
+    postFilter:
+      enabled:
+      # Appended after the default DefaultPreemption, so preemption is tried
+      # before ordering new capacity, as with Cluster Autoscaler today.
+      - name: PotentialCapacity
+  pluginConfig:
+  - name: PotentialCapacity
+    args:
+      capacityModel: __CAPACITY_MODEL__

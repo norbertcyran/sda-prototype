@@ -1,0 +1,8 @@
+# Local dev state: kubeconfig, binaries, logs, pids, generated scheduler config.
+/.dev/
+/bin/
+*.test
+*.out
+
+# IDE state.
+/.idea/

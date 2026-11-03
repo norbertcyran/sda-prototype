@@ -1,0 +1,174 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: instancetypes.expanded.sda.x-k8s.io
+spec:
+  group: expanded.sda.x-k8s.io
+  names:
+    kind: InstanceType
+    listKind: InstanceTypeList
+    plural: instancetypes
+    shortNames:
+    - eit
+    singular: instancetype
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.pool
+      name: Pool
+      type: string
+    - jsonPath: .spec.instanceType
+      name: Type
+      type: string
+    - jsonPath: .spec.allocatable.cpu
+      name: CPU
+      type: string
+    - jsonPath: .spec.allocatable.memory
+      name: Memory
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          InstanceType describes the nodes one pool can produce with one instance
+          type, fully rendered for that pool's node configuration. The same hardware
+          in two pools is two objects, because the node configuration (and therefore
+          allocatable) can differ per pool.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: InstanceTypeSpec is everything the scheduler needs to build
+              a virtual node.
+            properties:
+              allocatable:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: |-
+                  Allocatable is a lower bound on the node's allocatable resources under this
+                  pool's node configuration: every node the provider creates for this entry
+                  has at least this much.
+                type: object
+              capacity:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: Capacity is the node's capacity.
+                type: object
+              instanceType:
+                description: InstanceType is the provider's instance type name.
+                minLength: 1
+                type: string
+              labels:
+                additionalProperties:
+                  type: string
+                description: |-
+                  Labels are the labels every node of this entry carries, except the
+                  offering dimensions (zone, capacity type) and the hostname.
+                type: object
+              offerings:
+                description: |-
+                  Offerings are the zone and capacity type combinations this entry can be
+                  provisioned in.
+                items:
+                  description: Offering is one orderable combination of zone and capacity
+                    type.
+                  properties:
+                    capacityType:
+                      description: CapacityType is the capacity type, e.g. on-demand
+                        or spot.
+                      minLength: 1
+                      type: string
+                    price:
+                      description: |-
+                        Price is the hourly price as a decimal string. Units are arbitrary but must
+                        be the same across all offerings.
+                      pattern: ^[0-9]+(\.[0-9]+)?$
+                      type: string
+                    zone:
+                      description: Zone is the zone, matching topology.kubernetes.io/zone.
+                      minLength: 1
+                      type: string
+                  required:
+                  - capacityType
+                  - price
+                  - zone
+                  type: object
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: atomic
+              pool:
+                description: Pool is the capacity pool this entry belongs to.
+                minLength: 1
+                type: string
+              taints:
+                description: Taints are the taints every node of this entry carries.
+                items:
+                  description: |-
+                    The node this Taint is attached to has the "effect" on
+                    any pod that does not tolerate the Taint.
+                  properties:
+                    effect:
+                      description: |-
+                        Required. The effect of the taint on pods
+                        that do not tolerate the taint.
+                        Valid effects are NoSchedule, PreferNoSchedule and NoExecute.
+                      type: string
+                    key:
+                      description: Required. The taint key to be applied to a node.
+                      type: string
+                    timeAdded:
+                      description: TimeAdded represents the time at which the taint
+                        was added.
+                      format: date-time
+                      type: string
+                    value:
+                      description: The taint value corresponding to the taint key.
+                      type: string
+                  required:
+                  - effect
+                  - key
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+            required:
+            - allocatable
+            - capacity
+            - instanceType
+            - offerings
+            - pool
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

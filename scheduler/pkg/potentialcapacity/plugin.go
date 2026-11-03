@@ -1,0 +1,402 @@
+/*
+Copyright The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package potentialcapacity implements the PotentialCapacity scheduler plugin
+// for scheduler-driven autoscaling.
+package potentialcapacity
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	corelisters "k8s.io/client-go/listers/core/v1"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
+	resourcehelper "k8s.io/component-helpers/resource"
+	"k8s.io/klog/v2"
+	fwk "k8s.io/kube-scheduler/framework"
+	frameworkruntime "k8s.io/kubernetes/pkg/scheduler/framework/runtime"
+
+	sdav1alpha1 "example.com/sda-prototype/api/sda/v1alpha1"
+	"example.com/sda-prototype/pkg/client/clientset/versioned"
+	sdainformers "example.com/sda-prototype/pkg/client/informers/externalversions"
+	sdalisters "example.com/sda-prototype/pkg/client/listers/sda/v1alpha1"
+)
+
+const (
+	// Name is the plugin name used in the scheduler configuration.
+	Name = "PotentialCapacity"
+
+	// ModelExpanded selects the expanded capacity model: one InstanceType per
+	// (pool, instance type).
+	ModelExpanded = "expanded"
+
+	claimNamePrefix = "nc-"
+
+	// assumeTTL bounds how long a created claim counts without the informer
+	// having it.
+	assumeTTL = time.Minute
+
+	// cacheSyncTimeout bounds startup, so missing CRDs fail fast instead of
+	// hanging the scheduler.
+	cacheSyncTimeout = 30 * time.Second
+)
+
+// Args are the plugin arguments in the scheduler configuration.
+type Args struct {
+	// CapacityModel selects the representation of potential capacity.
+	// Default: expanded.
+	CapacityModel string `json:"capacityModel,omitempty"`
+}
+
+// PotentialCapacity is a PostFilter plugin. When a pod fits no existing node
+// and preemption didn't help, it nominates the pod to an in-flight NodeClaim
+// that has room for it, or creates a NodeClaim for the cheapest potential node
+// the pod fits. The pod binds once the provider creates the node, which has the
+// claim's name.
+type PotentialCapacity struct {
+	handle     fwk.Handle
+	source     CandidateSource
+	claims     sdalisters.NodeClaimLister
+	client     versioned.Interface
+	nodes      corelisters.NodeLister
+	pods       corelisters.PodLister
+	daemonSets daemonSetOverhead
+	assumed    *assumeCache
+}
+
+var _ fwk.PostFilterPlugin = &PotentialCapacity{}
+
+// Name returns the plugin name.
+func (pl *PotentialCapacity) Name() string {
+	return Name
+}
+
+// New creates the plugin. Register it with app.WithPlugin(Name, New).
+func New(ctx context.Context, obj runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
+	args := Args{CapacityModel: ModelExpanded}
+	if err := frameworkruntime.DecodeInto(obj, &args); err != nil {
+		return nil, fmt.Errorf("decoding %s args: %w", Name, err)
+	}
+	// The scheduler's config asks for protobuf, which custom resources don't support.
+	config := rest.CopyConfig(h.KubeConfig())
+	config.ContentType = runtime.ContentTypeJSON
+	config.AcceptContentTypes = runtime.ContentTypeJSON
+	client, err := versioned.NewForConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("creating client: %w", err)
+	}
+	factory := sdainformers.NewSharedInformerFactory(client, 0)
+	claimInformer := factory.Sda().V1alpha1().NodeClaims()
+
+	var source CandidateSource
+	switch args.CapacityModel {
+	case ModelExpanded:
+		source = &expandedSource{instanceTypes: factory.Expanded().V1alpha1().InstanceTypes().Lister()}
+	default:
+		return nil, fmt.Errorf("unknown capacityModel %q, supported: %q", args.CapacityModel, ModelExpanded)
+	}
+
+	pl := &PotentialCapacity{
+		handle:     h,
+		source:     source,
+		claims:     claimInformer.Lister(),
+		client:     client,
+		nodes:      h.SharedInformerFactory().Core().V1().Nodes().Lister(),
+		pods:       h.SharedInformerFactory().Core().V1().Pods().Lister(),
+		daemonSets: daemonSetOverhead{daemonSets: h.SharedInformerFactory().Apps().V1().DaemonSets().Lister()},
+		assumed:    newAssumeCache(assumeTTL),
+	}
+	logger := klog.FromContext(ctx)
+	if _, err := claimInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj interface{}) {
+			if claim, ok := obj.(*sdav1alpha1.NodeClaim); ok {
+				pl.assumed.forget(claim.Name)
+			}
+		},
+		UpdateFunc: func(_, obj interface{}) {
+			if claim, ok := obj.(*sdav1alpha1.NodeClaim); ok && claim.Status.Phase == sdav1alpha1.NodeClaimFailed {
+				pl.activateNominatedPods(logger, claim.Name)
+			}
+		},
+		DeleteFunc: func(obj interface{}) {
+			if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+				obj = tombstone.Obj
+			}
+			if claim, ok := obj.(*sdav1alpha1.NodeClaim); ok {
+				pl.assumed.forget(claim.Name)
+				pl.activateNominatedPods(logger, claim.Name)
+			}
+		},
+	}); err != nil {
+		return nil, fmt.Errorf("watching NodeClaims: %w", err)
+	}
+	if _, err := h.SharedInformerFactory().Core().V1().Nodes().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj interface{}) {
+			if node, ok := obj.(*v1.Node); ok && nodeReady(node) {
+				pl.onClaimNodeReady(logger, node)
+			}
+		},
+		UpdateFunc: func(oldObj, newObj interface{}) {
+			oldNode, oldOK := oldObj.(*v1.Node)
+			newNode, newOK := newObj.(*v1.Node)
+			if oldOK && newOK && !nodeReady(oldNode) && nodeReady(newNode) {
+				pl.onClaimNodeReady(logger, newNode)
+			}
+		},
+	}); err != nil {
+		return nil, fmt.Errorf("watching nodes: %w", err)
+	}
+
+	// The scheduler starts its own informer factory, but not ours.
+	factory.Start(ctx.Done())
+	syncCtx, cancel := context.WithTimeout(ctx, cacheSyncTimeout)
+	defer cancel()
+	for informerType, synced := range factory.WaitForCacheSync(syncCtx.Done()) {
+		if !synced {
+			return nil, fmt.Errorf("%v informer didn't sync within %v; are the CRDs installed?", informerType, cacheSyncTimeout)
+		}
+	}
+	return pl, nil
+}
+
+// PostFilter runs after the pod failed to fit any existing node.
+func (pl *PotentialCapacity) PostFilter(ctx context.Context, state fwk.CycleState, pod *v1.Pod, _ fwk.NodeToStatusReader) (*fwk.PostFilterResult, *fwk.Status) {
+	logger := klog.FromContext(ctx)
+	if len(pod.Spec.ResourceClaims) > 0 {
+		return nil, fwk.NewStatus(fwk.Unschedulable, "pods with resource claims aren't supported on potential capacity yet")
+	}
+	claims, err := pl.liveClaims()
+	if err != nil {
+		return nil, fwk.AsStatus(err)
+	}
+
+	// A pod nominated to a claim whose node isn't usable yet keeps waiting for
+	// it. The nomination has to be returned again because DefaultPreemption,
+	// which runs first, clears it.
+	if name := pod.Status.NominatedNodeName; name != "" && containsClaim(claims, name) && !pl.nodeUsable(name) {
+		return nominate(name), fwk.NewStatus(fwk.Unschedulable, fmt.Sprintf("waiting for NodeClaim %s", name))
+	}
+
+	// Pack the pod onto an in-flight claim with room for it. Pods already
+	// nominated to the claim are added by RunFilterPluginsWithNominatedPods.
+	for _, claim := range claims {
+		if pl.nodeExists(claim.Name) {
+			continue // A real node now; regular filtering already evaluated it.
+		}
+		c, err := pl.source.Lookup(claim.Spec.Pool, claim.Spec.InstanceType, claim.Spec.Zone, claim.Spec.CapacityType)
+		if err != nil {
+			return nil, fwk.AsStatus(err)
+		}
+		if c == nil || !pl.fits(ctx, state, pod, claim.Name, c) {
+			continue
+		}
+		logger.V(2).Info("Nominating pod to in-flight NodeClaim", "pod", klog.KObj(pod), "nodeClaim", claim.Name, "candidate", c.String())
+		return nominate(claim.Name), fwk.NewStatus(fwk.Unschedulable, fmt.Sprintf("nominated to in-flight NodeClaim %s", claim.Name))
+	}
+
+	// Otherwise order the cheapest potential node the pod fits.
+	candidates, err := pl.source.Candidates()
+	if err != nil {
+		return nil, fwk.AsStatus(err)
+	}
+	sortCandidates(candidates)
+	requests := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{})
+	for _, c := range candidates {
+		// Cheap check before building a node; Filter does the exact one,
+		// including DaemonSet pods.
+		if !fitsAllocatable(requests, c.Allocatable) || !pl.fits(ctx, state, pod, virtualNodeName(c), c) {
+			continue
+		}
+		claim, err := pl.createClaim(ctx, pod, c)
+		if err != nil {
+			return nil, fwk.AsStatus(fmt.Errorf("creating NodeClaim for %s: %w", c, err))
+		}
+		logger.V(2).Info("Created NodeClaim", "pod", klog.KObj(pod), "nodeClaim", claim.Name, "candidate", c.String(), "price", c.Price)
+		pl.handle.EventRecorder().Eventf(pod, nil, v1.EventTypeNormal, "NodeClaimCreated", "Scheduling", "Created NodeClaim %s for %s", claim.Name, c)
+		return nominate(claim.Name), fwk.NewStatus(fwk.Unschedulable, fmt.Sprintf("created NodeClaim %s for %s", claim.Name, c))
+	}
+	return nil, fwk.NewStatus(fwk.Unschedulable, fmt.Sprintf("no potential node fits the pod (%d candidates)", len(candidates)))
+}
+
+// fits runs the Filter plugins against the virtual node a candidate would
+// produce under the given name.
+func (pl *PotentialCapacity) fits(ctx context.Context, state fwk.CycleState, pod *v1.Pod, nodeName string, c *Candidate) bool {
+	logger := klog.FromContext(ctx)
+	node := newVirtualNode(nodeName, c)
+	daemonSetPods, err := pl.daemonSets.podsFor(logger, node)
+	if err != nil {
+		logger.Error(err, "Listing DaemonSets failed", "node", nodeName)
+		return false
+	}
+	status := pl.handle.RunFilterPluginsWithNominatedPods(ctx, state, pod, newVirtualNodeInfo(node, daemonSetPods))
+	switch {
+	case status.IsSuccess():
+		return true
+	case status.IsRejected():
+		logger.V(5).Info("Potential node doesn't fit the pod", "pod", klog.KObj(pod), "node", nodeName, "candidate", c.String(), "reasons", status.Reasons())
+	default:
+		// Usually PreFilter rejected the pod, so the cycle state is incomplete
+		// and no node can fit it; don't order capacity for it.
+		logger.V(2).Info("Filter error on potential node", "pod", klog.KObj(pod), "node", nodeName, "err", status.AsError())
+	}
+	return false
+}
+
+// liveClaims returns the claims that may still produce a node, oldest first.
+func (pl *PotentialCapacity) liveClaims() ([]*sdav1alpha1.NodeClaim, error) {
+	claims, err := pl.assumed.list(pl.claims)
+	if err != nil {
+		return nil, err
+	}
+	claims = slices.DeleteFunc(claims, func(claim *sdav1alpha1.NodeClaim) bool {
+		return claim.DeletionTimestamp != nil || claim.Status.Phase == sdav1alpha1.NodeClaimFailed
+	})
+	slices.SortFunc(claims, func(a, b *sdav1alpha1.NodeClaim) int {
+		return cmp.Or(a.CreationTimestamp.Time.Compare(b.CreationTimestamp.Time), cmp.Compare(a.Name, b.Name))
+	})
+	return claims, nil
+}
+
+func (pl *PotentialCapacity) createClaim(ctx context.Context, pod *v1.Pod, c *Candidate) (*sdav1alpha1.NodeClaim, error) {
+	var err error
+	for range 3 {
+		claim := &sdav1alpha1.NodeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        claimNamePrefix + utilrand.String(8),
+				Labels:      map[string]string{sdav1alpha1.LabelPool: c.Pool},
+				Annotations: map[string]string{sdav1alpha1.AnnotationFirstPod: pod.Namespace + "/" + pod.Name},
+			},
+			Spec: sdav1alpha1.NodeClaimSpec{
+				Pool:         c.Pool,
+				InstanceType: c.InstanceType,
+				Zone:         c.Zone,
+				CapacityType: c.CapacityType,
+			},
+		}
+		var created *sdav1alpha1.NodeClaim
+		created, err = pl.client.SdaV1alpha1().NodeClaims().Create(ctx, claim, metav1.CreateOptions{})
+		if apierrors.IsAlreadyExists(err) {
+			continue // Name collision; try another name.
+		}
+		if err != nil {
+			return nil, err
+		}
+		pl.assumed.add(created)
+		return created, nil
+	}
+	return nil, err
+}
+
+func (pl *PotentialCapacity) nodeExists(name string) bool {
+	_, err := pl.nodes.Get(name)
+	return err == nil
+}
+
+// activateNominatedPods moves the pods nominated to a claim that won't produce
+// a node back to the active queue, so they're rescheduled right away instead
+// of waiting for an unrelated cluster event.
+func (pl *PotentialCapacity) activateNominatedPods(logger klog.Logger, claimName string) {
+	pods, err := pl.pods.List(labels.Everything())
+	if err != nil {
+		logger.Error(err, "Listing pods failed", "nodeClaim", claimName)
+		return
+	}
+	toActivate := map[string]*v1.Pod{}
+	for _, pod := range pods {
+		if pod.Spec.NodeName == "" && pod.Status.NominatedNodeName == claimName {
+			toActivate[pod.Namespace+"/"+pod.Name] = pod
+		}
+	}
+	if len(toActivate) == 0 {
+		return
+	}
+	logger.V(2).Info("Activating pods of a NodeClaim that won't produce a node", "nodeClaim", claimName, "pods", len(toActivate))
+	pl.handle.Activate(logger, toActivate)
+}
+
+// nodeUsable reports whether a node exists and is ready. Until then, pods
+// nominated to its claim keep waiting instead of ordering another node.
+func (pl *PotentialCapacity) nodeUsable(name string) bool {
+	node, err := pl.nodes.Get(name)
+	return err == nil && nodeReady(node)
+}
+
+// onClaimNodeReady activates the pods nominated to a claim as soon as its node
+// is ready. Queueing hints alone don't always requeue them: when the node
+// arrives smaller than advertised, NodeResourcesFit's hint skips the pod, which
+// would then wait for an unrelated event before ordering a replacement.
+func (pl *PotentialCapacity) onClaimNodeReady(logger klog.Logger, node *v1.Node) {
+	if _, err := pl.claims.Get(node.Name); err != nil {
+		return // Not a claim's node.
+	}
+	pl.activateNominatedPods(logger, node.Name)
+}
+
+func nodeReady(node *v1.Node) bool {
+	for _, taint := range node.Spec.Taints {
+		if taint.Key == v1.TaintNodeNotReady || taint.Key == v1.TaintNodeUnreachable {
+			return false
+		}
+	}
+	for _, condition := range node.Status.Conditions {
+		if condition.Type == v1.NodeReady {
+			return condition.Status == v1.ConditionTrue
+		}
+	}
+	return false
+}
+
+func containsClaim(claims []*sdav1alpha1.NodeClaim, name string) bool {
+	return slices.ContainsFunc(claims, func(claim *sdav1alpha1.NodeClaim) bool { return claim.Name == name })
+}
+
+func nominate(nodeName string) *fwk.PostFilterResult {
+	return &fwk.PostFilterResult{NominatingInfo: &fwk.NominatingInfo{
+		NominatedNodeName: nodeName,
+		NominatingMode:    fwk.ModeOverride,
+	}}
+}
+
+// virtualNodeName names the virtual node of a candidate for a new claim. The
+// name is only used in memory and in logs.
+func virtualNodeName(c *Candidate) string {
+	return fmt.Sprintf("potential-%s-%s-%s-%s", c.Pool, c.InstanceType, c.Zone, c.CapacityType)
+}
+
+// fitsAllocatable reports whether every resource the pod requests exists on the
+// node in at least that amount, ignoring other pods.
+func fitsAllocatable(requests, allocatable v1.ResourceList) bool {
+	for name, request := range requests {
+		if request.IsZero() {
+			continue
+		}
+		available, ok := allocatable[name]
+		if !ok || available.Cmp(request) < 0 {
+			return false
+		}
+	}
+	return true
+}

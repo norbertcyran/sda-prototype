@@ -1,0 +1,117 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: nodeclaims.sda.x-k8s.io
+spec:
+  group: sda.x-k8s.io
+  names:
+    kind: NodeClaim
+    listKind: NodeClaimList
+    plural: nodeclaims
+    shortNames:
+    - nc
+    singular: nodeclaim
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.pool
+      name: Pool
+      type: string
+    - jsonPath: .spec.instanceType
+      name: Type
+      type: string
+    - jsonPath: .spec.zone
+      name: Zone
+      type: string
+    - jsonPath: .spec.capacityType
+      name: Capacity
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          NodeClaim is a request for exactly one node. The scheduler creates it when a
+          pod fits no existing node but fits a potential one, and nominates the pod to
+          it (pod.status.nominatedNodeName = claim name). A capacity provider fulfills
+          it by creating a Node with the same name.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              NodeClaimSpec pins every choice. Requirement sets that leave some choices to
+              the provider (open zones, fallback instance types) come later.
+            properties:
+              capacityType:
+                description: CapacityType is the capacity type to provision, e.g.
+                  on-demand or spot.
+                minLength: 1
+                type: string
+              instanceType:
+                description: InstanceType is the instance type to provision.
+                minLength: 1
+                type: string
+              pool:
+                description: Pool is the capacity pool to provision from.
+                minLength: 1
+                type: string
+              zone:
+                description: Zone is the zone to provision in.
+                minLength: 1
+                type: string
+            required:
+            - capacityType
+            - instanceType
+            - pool
+            - zone
+            type: object
+          status:
+            description: NodeClaimStatus is written by the provider.
+            properties:
+              message:
+                description: Message explains the Failed phase.
+                type: string
+              nodeName:
+                description: |-
+                  NodeName is the node that fulfills the claim. In the prototype it always
+                  equals metadata.name.
+                type: string
+              phase:
+                description: Phase is empty until the provider picks the claim up.
+                enum:
+                - Pending
+                - Provisioned
+                - Failed
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
