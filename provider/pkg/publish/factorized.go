@@ -40,8 +40,10 @@ import (
 // notNodeConfig lists the pool fields (by JSON name) known not to affect
 // allocatable. Every other field counts as node configuration, so a field
 // added later changes the hash and splits profiles instead of silently
-// sharing a wrong shape. Today that leaves only reserved.
-var notNodeConfig = []string{"name", "instanceTypes", "zones", "capacityTypes", "labels", "taints", "provisioningDelay"}
+// sharing a wrong shape. Today that leaves only reserved. underDeliver is
+// excluded because it simulates the provider breaking its contract: what it
+// advertises must not reflect it.
+var notNodeConfig = []string{"name", "instanceTypes", "zones", "capacityTypes", "labels", "taints", "provisioningDelay", "underDeliver"}
 
 // Factorized publishes the factorized capacity model: one catalog InstanceType
 // per instance type, one CapacityPool per pool and one ShapeProfile per

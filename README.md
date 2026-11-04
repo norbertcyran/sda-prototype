@@ -51,25 +51,26 @@ config, and the rest of the plugin doesn't know which one runs.
 A `ShapeProfile` is named after a hash of a pool's node configuration. In the
 kwok provider that's every pool field except the ones known not to affect
 allocatable (name, instance types, zones, capacity types, labels, taints,
-provisioning delay), which today leaves `reserved`. Pools that reserve the same
-resources share a profile. The provider writes profiles before the pools that
-reference them, and the scheduler skips a pool whose profile doesn't exist (yet)
-instead of guessing its allocatable.
+provisioning delay, and `underDeliver`, which simulates a broken contract and
+must not show in what's advertised), which today leaves `reserved`. Pools that
+reserve the same resources share a profile. The provider writes profiles before
+the pools that reference them, and the scheduler skips a pool whose profile
+doesn't exist (yet) instead of guessing its allocatable.
 
-Objects published for `provider/config/demo.yaml` (3 instance types; `general`
-offers all of them in 2 zones on-demand, `batch` in 1 zone on-demand or spot;
-both reserve the same resources):
+Objects published for `provider/config/demo.yaml` (3 instance types, 5 pools;
+all pools but `cfg-b` reserve the same resources), measured on the demo cluster
+(JSON size without server-set metadata):
 
-| Model | Objects | Grows with |
-|---|---|---|
-| Expanded | 6 `InstanceType`s, 2 offerings each | instance types per pool, summed over pools; each lists zones × capacity types |
-| Factorized | 3 `InstanceType`s + 2 `CapacityPool`s + 1 `ShapeProfile` = 6 | instance types + pools + distinct node configurations |
+| Model | Objects | Size | Grows with |
+|---|---|---|---|
+| Expanded | 12 `InstanceType`s with 18 offerings in total | 7.8 KB | instance types per pool, summed over pools; each lists zones × capacity types |
+| Factorized | 3 `InstanceType`s + 5 `CapacityPool`s + 2 `ShapeProfile`s = 10 | 4.8 KB | instance types + pools + distinct node configurations |
 
-Both give the same 12 candidates; `TestModelsAreEquivalent` compares them field
-by field. At this size the counts tie. Each further pool adds an object per
-instance type to the expanded model but a single `CapacityPool` to the
-factorized one (plus a profile if its node configuration is new), and a price
-change rewrites every affected offering instead of one base price or modifier.
+Both give the same 18 candidates; `TestModelsAreEquivalent` compares them field
+by field. Each further pool adds an object per instance type to the expanded
+model but a single `CapacityPool` to the factorized one (plus a profile if its
+node configuration is new), and a price change rewrites every affected offering
+instead of one base price or modifier.
 
 ## Running
 

@@ -88,6 +88,13 @@ advertised_allocatable() {
     expanded)
       kubectl get instancetypes.expanded.sda.x-k8s.io "${pool}.${type}" -o jsonpath="{.spec.allocatable${resource}}"
       ;;
+    factorized)
+      local profile
+      profile="$(kubectl get capacitypools.factorized.sda.x-k8s.io "${pool}" -o jsonpath='{.status.shapeProfile}')"
+      [[ -n "${profile}" ]] || die "CapacityPool ${pool} doesn't reference a ShapeProfile"
+      kubectl get shapeprofiles.factorized.sda.x-k8s.io "${profile}" \
+        -o jsonpath="{.status.shapes[?(@.instanceType==\"${type}\")].allocatable${resource}}"
+      ;;
     *) die "advertised_allocatable doesn't know capacity model ${CAPACITY_MODEL}" ;;
   esac
 }
