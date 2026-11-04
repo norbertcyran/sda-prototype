@@ -105,6 +105,59 @@ func TestOfferings(t *testing.T) {
 	}
 }
 
+func TestDelivered(t *testing.T) {
+	cfg, err := Parse([]byte(`
+zones: [zone-a]
+instanceTypes:
+- {name: s-4, cpu: "4", memory: 16Gi, price: 0.20}
+pools:
+- name: general
+  instanceTypes: [s-4]
+- name: first-short
+  instanceTypes: [s-4]
+  underDeliver: {resources: {memory: 2Gi}, nodes: 2}
+- name: always-short
+  instanceTypes: [s-4]
+  underDeliver: {resources: {memory: 2Gi}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, short := resource.MustParse("16Gi"), resource.MustParse("14Gi")
+	tests := []struct {
+		pool      string
+		poolNodes int
+		want      resource.Quantity
+	}{
+		{pool: "general", poolNodes: 0, want: full},
+		{pool: "first-short", poolNodes: 0, want: short},
+		{pool: "first-short", poolNodes: 1, want: short},
+		{pool: "first-short", poolNodes: 2, want: full},
+		{pool: "always-short", poolNodes: 0, want: short},
+		{pool: "always-short", poolNodes: 5, want: short},
+	}
+	for _, tc := range tests {
+		delivered, err := cfg.Delivered(tc.pool, "s-4", tc.poolNodes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := delivered.Allocatable[corev1.ResourceMemory]; got.Cmp(tc.want) != 0 {
+			t.Errorf("%s with %d other nodes: allocatable memory = %s, want %s", tc.pool, tc.poolNodes, got.String(), tc.want.String())
+		}
+		if got := delivered.Capacity[corev1.ResourceMemory]; got.Cmp(full) != 0 {
+			t.Errorf("%s with %d other nodes: capacity memory = %s, want the instance type's %s", tc.pool, tc.poolNodes, got.String(), full.String())
+		}
+		// The publisher keeps advertising the full allocatable.
+		advertised, err := cfg.Template(tc.pool, "s-4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := advertised.Allocatable[corev1.ResourceMemory]; got.Cmp(full) != 0 {
+			t.Errorf("%s: advertised allocatable memory = %s, want %s", tc.pool, got.String(), full.String())
+		}
+	}
+}
+
 func TestParseRejectsInvalidConfigs(t *testing.T) {
 	tests := map[string]string{
 		"unknown instance type": `
@@ -123,6 +176,26 @@ pools: [{name: p, instanceTypes: [s-2], labels: {sda.x-k8s.io/pool: other}}]`,
 zones: [a]
 instanceTypes: [{name: s-2, cpu: "2", memory: 8Gi, price: 1, gpus: 1}]
 pools: [{name: p, instanceTypes: [s-2]}]`,
+		"under-delivery exceeds allocatable": `
+zones: [a]
+instanceTypes: [{name: s-2, cpu: "2", memory: 8Gi, price: 1}]
+pools: [{name: p, instanceTypes: [s-2], reserved: {memory: 1Gi}, underDeliver: {resources: {memory: 7.5Gi}}}]`,
+		"under-delivery of a resource the instance type doesn't have": `
+zones: [a]
+instanceTypes: [{name: s-2, cpu: "2", memory: 8Gi, price: 1}]
+pools: [{name: p, instanceTypes: [s-2], underDeliver: {resources: {nvidia.com/gpu: "1"}}}]`,
+		"under-delivery without resources": `
+zones: [a]
+instanceTypes: [{name: s-2, cpu: "2", memory: 8Gi, price: 1}]
+pools: [{name: p, instanceTypes: [s-2], underDeliver: {nodes: 1}}]`,
+		"zero under-delivery": `
+zones: [a]
+instanceTypes: [{name: s-2, cpu: "2", memory: 8Gi, price: 1}]
+pools: [{name: p, instanceTypes: [s-2], underDeliver: {resources: {memory: "0"}}}]`,
+		"negative under-delivery node count": `
+zones: [a]
+instanceTypes: [{name: s-2, cpu: "2", memory: 8Gi, price: 1}]
+pools: [{name: p, instanceTypes: [s-2], underDeliver: {resources: {memory: 1Gi}, nodes: -1}}]`,
 	}
 	for name, data := range tests {
 		t.Run(name, func(t *testing.T) {

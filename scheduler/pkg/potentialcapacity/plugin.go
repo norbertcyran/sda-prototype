@@ -315,9 +315,10 @@ func (pl *PotentialCapacity) nodeExists(name string) bool {
 	return err == nil
 }
 
-// activateNominatedPods moves the pods nominated to a claim that won't produce
-// a node back to the active queue, so they're rescheduled right away instead
-// of waiting for an unrelated cluster event.
+// activateNominatedPods moves the pods nominated to a claim back to the active
+// queue, so they're rescheduled right away instead of waiting for an unrelated
+// cluster event: when the claim won't produce a node, and when its node is
+// ready.
 func (pl *PotentialCapacity) activateNominatedPods(logger klog.Logger, claimName string) {
 	pods, err := pl.pods.List(labels.Everything())
 	if err != nil {
@@ -333,7 +334,7 @@ func (pl *PotentialCapacity) activateNominatedPods(logger klog.Logger, claimName
 	if len(toActivate) == 0 {
 		return
 	}
-	logger.V(2).Info("Activating pods of a NodeClaim that won't produce a node", "nodeClaim", claimName, "pods", len(toActivate))
+	logger.V(2).Info("Activating pods nominated to a NodeClaim", "nodeClaim", claimName, "pods", len(toActivate))
 	pl.handle.Activate(logger, toActivate)
 }
 

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -43,6 +44,12 @@ pools:
   reserved: {cpu: 100m}
   taints: [{key: dedicated, value: general, effect: NoSchedule}]
   provisioningDelay: 10s
+- name: first-short
+  instanceTypes: [s-4]
+  underDeliver: {resources: {memory: 2Gi}, nodes: 1}
+- name: always-short
+  instanceTypes: [s-4]
+  underDeliver: {resources: {memory: 2Gi}}
 `
 
 func newReconciler(t *testing.T, now time.Time, claims ...*sdav1alpha1.NodeClaim) *Reconciler {
@@ -62,7 +69,8 @@ func newReconciler(t *testing.T, now time.Time, claims ...*sdav1alpha1.NodeClaim
 	for _, claim := range claims {
 		builder = builder.WithObjects(claim)
 	}
-	return &Reconciler{Client: builder.Build(), Scheme: scheme, Config: cfg, Now: func() time.Time { return now }}
+	c := builder.Build()
+	return &Reconciler{Client: c, Reader: c, Scheme: scheme, Config: cfg, Now: func() time.Time { return now }}
 }
 
 func newClaim(name, pool, zone string, created time.Time) *sdav1alpha1.NodeClaim {
@@ -149,6 +157,43 @@ func TestReconcileFailsUnofferedClaims(t *testing.T) {
 		_, claim := reconcile(t, r, name)
 		if claim.Status.Phase != sdav1alpha1.NodeClaimFailed || claim.Status.Message == "" {
 			t.Errorf("%s: status = %+v, want Failed with a message", name, claim.Status)
+		}
+	}
+}
+
+func TestReconcileUnderDelivers(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	full, short := resource.MustParse("16Gi"), resource.MustParse("14Gi")
+	// Reconciled in this order. A pool's first nodes are counted within the
+	// pool: general-1 doesn't make first-1 the pool's second node.
+	steps := []struct {
+		claim, pool string
+		want        resource.Quantity
+	}{
+		{claim: "general-1", pool: "general", want: full},
+		{claim: "first-1", pool: "first-short", want: short},
+		{claim: "always-1", pool: "always-short", want: short},
+		{claim: "first-2", pool: "first-short", want: full},
+		{claim: "always-2", pool: "always-short", want: short},
+		{claim: "general-2", pool: "general", want: full},
+	}
+	var claims []*sdav1alpha1.NodeClaim
+	for _, step := range steps {
+		claims = append(claims, newClaim(step.claim, step.pool, "zone-a", created))
+	}
+	r := newReconciler(t, created.Add(time.Minute), claims...)
+
+	for _, step := range steps {
+		reconcile(t, r, step.claim)
+		node := &corev1.Node{}
+		if err := r.Client.Get(context.Background(), types.NamespacedName{Name: step.claim}, node); err != nil {
+			t.Fatal(err)
+		}
+		if got := node.Status.Allocatable[corev1.ResourceMemory]; got.Cmp(step.want) != 0 {
+			t.Errorf("%s: allocatable memory = %s, want %s", step.claim, got.String(), step.want.String())
+		}
+		if got := node.Status.Capacity[corev1.ResourceMemory]; got.Cmp(full) != 0 {
+			t.Errorf("%s: capacity memory = %s, want the instance type's %s", step.claim, got.String(), full.String())
 		}
 	}
 }

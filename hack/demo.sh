@@ -1,18 +1,30 @@
 #!/usr/bin/env bash
-# Runs the M0 scenarios against a running setup (hack/up.sh, then
+# Runs the demo scenarios against a running setup (hack/up.sh, then
 # hack/run-local.sh start) and checks the results. The last scenario's pods,
 # claims and nodes are left in place for inspection.
 #
-#   hack/demo.sh [s1 s3 s4 s7 ...]   # default: all, in that order
+#   hack/demo.sh [s1 s3 s4 s7 s5 s6 ...]   # default: all, in that order
+#
+# Environment:
+#   CAPACITY_MODEL  capacity model the provider publishes, which is where the
+#                   advertised allocatable is read from (default: expanded)
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 NS=sda-demo
 TIMEOUT="${TIMEOUT:-120s}"
+CAPACITY_MODEL="${CAPACITY_MODEL:-expanded}"
 
-# pod NAME CPU creates a pod for the SDA scheduler.
+# pod NAME CPU [MEMORY [POOL]] creates a pod for the SDA scheduler. With POOL,
+# the pod selects that pool and tolerates the taint that keeps other
+# scenarios' pods off the scenario pools.
 pod() {
-  local name="$1" cpu="$2"
+  local name="$1" cpu="$2" memory="${3:-256Mi}" pool="${4:-}"
+  local node_selector="{}" tolerations="[]"
+  if [[ -n "${pool}" ]]; then
+    node_selector="{sda.x-k8s.io/pool: ${pool}}"
+    tolerations="[{key: scenario, operator: Exists, effect: NoSchedule}]"
+  fi
   kubectl apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Pod
@@ -23,13 +35,15 @@ metadata:
 spec:
   schedulerName: sda-scheduler
   terminationGracePeriodSeconds: 0
+  nodeSelector: ${node_selector}
+  tolerations: ${tolerations}
   containers:
   - name: pause
     image: registry.k8s.io/pause:3.10
     resources:
-      requests: {cpu: "${cpu}", memory: 256Mi}
+      requests: {cpu: "${cpu}", memory: ${memory}}
 EOF
-  log "Created pod ${name} requesting ${cpu} CPU"
+  log "Created pod ${name} requesting ${cpu} CPU and ${memory} memory${pool:+ in pool ${pool}}"
 }
 
 wait_running() {
@@ -52,6 +66,44 @@ claim_count() {
 
 claim_field() {
   kubectl get nodeclaim "$1" -o jsonpath="{.spec.$2}"
+}
+
+# claims_by_age prints the NodeClaim names, oldest first.
+claims_by_age() {
+  kubectl get nodeclaims --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[*].metadata.name}'
+}
+
+# node_allocatable NODE [RESOURCE] prints a node's allocatable: one resource,
+# or all of them as JSON.
+node_allocatable() {
+  kubectl get node "$1" -o jsonpath="{.status.allocatable${2:+.$2}}"
+}
+
+# advertised_allocatable POOL TYPE [RESOURCE] prints the allocatable the
+# provider advertises for an instance type in a pool, in the same format as
+# node_allocatable. Where to find it depends on the capacity model.
+advertised_allocatable() {
+  local pool="$1" type="$2" resource="${3:+.$3}"
+  case "${CAPACITY_MODEL}" in
+    expanded)
+      kubectl get instancetypes.expanded.sda.x-k8s.io "${pool}.${type}" -o jsonpath="{.spec.allocatable${resource}}"
+      ;;
+    *) die "advertised_allocatable doesn't know capacity model ${CAPACITY_MODEL}" ;;
+  esac
+}
+
+# bytes QUANTITY converts a memory quantity, as the API server prints it, to
+# bytes, so that quantities can be compared.
+bytes() {
+  [[ "$1" =~ ^([0-9]+)(Ki|Mi|Gi|Ti)?$ ]] || die "can't convert memory quantity '$1' to bytes"
+  local n="${BASH_REMATCH[1]}"
+  case "${BASH_REMATCH[2]}" in
+    Ki) echo $((n << 10)) ;;
+    Mi) echo $((n << 20)) ;;
+    Gi) echo $((n << 30)) ;;
+    Ti) echo $((n << 40)) ;;
+    *) echo "${n}" ;;
+  esac
 }
 
 expect() {
@@ -163,9 +215,58 @@ EOF
   log "OK: DaemonSet pod ${ds_pod} runs next to s7 on ${node}"
 }
 
+# S5: allocatable depends on the pool's node configuration, not only on the
+# instance type. cfg-a and cfg-b offer the same types, but cfg-b reserves 4Gi
+# of memory instead of 512Mi: a 13Gi pod fits the 16Gi s-4 in cfg-a, but needs
+# s-8 in cfg-b. Each node gets exactly the allocatable that was advertised.
+s5() {
+  log "S5: same instance type, different allocatable"
+  reset
+  pod s5-a 500m 13Gi cfg-a
+  pod s5-b 500m 13Gi cfg-b
+  wait_running s5-a s5-b
+  expect "NodeClaims" "$(claim_count)" 2
+  local spec name pool type reserved node advertised
+  for spec in "s5-a cfg-a s-4 512Mi" "s5-b cfg-b s-8 4Gi"; do
+    read -r name pool type reserved <<<"${spec}"
+    node="$(node_of "${name}")"
+    expect "pool of ${name}'s claim" "$(claim_field "${node}" pool)" "${pool}"
+    expect "instance type for a 13Gi pod in ${pool} (${reserved} reserved)" "$(claim_field "${node}" instanceType)" "${type}"
+    advertised="$(advertised_allocatable "${pool}" "${type}")"
+    expect "allocatable of ${node}, as advertised for ${pool}/${type}" "$(node_allocatable "${node}")" "${advertised}"
+  done
+}
+
+# S6: the provider breaks the allocatable contract. The underdeliver pool
+# advertises the same s-4 as general, but its first node gets 2Gi less memory,
+# so a 14Gi pod that fits the advertised allocatable doesn't fit the node. Once
+# the node is ready, the scheduler orders another s-4, which gets the full
+# allocatable, and the pod runs there. The first node stays, unused.
+s6() {
+  log "S6: the provider under-delivers allocatable"
+  reset
+  pod s6 500m 14Gi underdeliver
+  wait_running s6
+  expect "NodeClaims" "$(claim_count)" 2
+  local first second advertised delivered
+  read -r first second <<<"$(claims_by_age)"
+  expect "node of s6" "$(node_of s6)" "${second}"
+  expect "instance type of the first claim" "$(claim_field "${first}" instanceType)" s-4
+  expect "instance type of the second claim, ordered with the same advertised allocatable" "$(claim_field "${second}" instanceType)" s-4
+  advertised="$(advertised_allocatable underdeliver s-4 memory)"
+  delivered="$(node_allocatable "${first}" memory)"
+  local advertised_bytes delivered_bytes
+  advertised_bytes="$(bytes "${advertised}")"
+  delivered_bytes="$(bytes "${delivered}")"
+  ((delivered_bytes < advertised_bytes)) ||
+    die "allocatable memory of the first node ${first}: got ${delivered}, want less than the advertised ${advertised}"
+  log "OK: allocatable memory of the first node ${first} = ${delivered}, less than the advertised ${advertised}"
+  expect "allocatable memory of the second node ${second}" "$(node_allocatable "${second}" memory)" "${advertised}"
+}
+
 scenarios=("$@")
 if [[ ${#scenarios[@]} -eq 0 ]]; then
-  scenarios=(s1 s3 s4 s7)
+  scenarios=(s1 s3 s4 s7 s5 s6)
 fi
 for scenario in "${scenarios[@]}"; do
   "${scenario}"

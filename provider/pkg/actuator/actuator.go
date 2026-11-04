@@ -43,6 +43,9 @@ const kwokNodeAnnotation = "kwok.x-k8s.io/node"
 // the pool's provisioning delay.
 type Reconciler struct {
 	Client client.Client
+	// Reader lists nodes around the cache, for pools that under-deliver to
+	// their first nodes (see otherPoolNodes). Default: the manager's API reader.
+	Reader client.Reader
 	Scheme *runtime.Scheme
 	Config *config.Config
 	// Now returns the current time; tests override it.
@@ -51,6 +54,9 @@ type Reconciler struct {
 
 // SetupWithManager registers the reconciler.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.Reader == nil {
+		r.Reader = mgr.GetAPIReader()
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&sdav1alpha1.NodeClaim{}).
 		Named("nodeclaim-actuator").
@@ -90,7 +96,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 
-	node, err := r.newNode(claim, tmpl)
+	poolNodes, err := r.otherPoolNodes(ctx, pool, claim.Name)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	delivered, err := r.Config.Delivered(pool.Name, claim.Spec.InstanceType, poolNodes)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	node, err := r.newNode(claim, delivered)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -99,7 +113,34 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	logger.Info("Provisioned node", "nodeClaim", claim.Name, "pool", claim.Spec.Pool, "instanceType", claim.Spec.InstanceType,
 		"zone", claim.Spec.Zone, "capacityType", claim.Spec.CapacityType)
+	if pool.UnderDeliver.Affects(poolNodes) {
+		logger.Info("Node has less allocatable than advertised, on purpose", "node", node.Name,
+			"advertised", tmpl.Allocatable, "delivered", delivered.Allocatable)
+	}
 	return ctrl.Result{}, r.setStatus(ctx, claim, sdav1alpha1.NodeClaimProvisioned, node.Name, "")
+}
+
+// otherPoolNodes counts the nodes of a pool besides the claim's own, for pools
+// that under-deliver only to their first nodes. Counting nodes instead of
+// keeping a counter keeps the actuator stateless: the count survives provider
+// restarts and starts over once the pool's nodes are deleted, which makes the
+// demo repeatable. Claims are reconciled one at a time and Reader bypasses the
+// cache, so the node the previous reconcile created is always counted.
+func (r *Reconciler) otherPoolNodes(ctx context.Context, pool *config.Pool, claimName string) (int, error) {
+	if pool.UnderDeliver == nil || pool.UnderDeliver.Nodes == 0 {
+		return 0, nil
+	}
+	var nodes corev1.NodeList
+	if err := r.Reader.List(ctx, &nodes, client.MatchingLabels{sdav1alpha1.LabelPool: pool.Name}); err != nil {
+		return 0, fmt.Errorf("listing nodes of pool %s: %w", pool.Name, err)
+	}
+	count := 0
+	for _, node := range nodes.Items {
+		if node.Name != claimName && node.DeletionTimestamp == nil && node.Annotations[sdav1alpha1.AnnotationNodeClaim] != "" {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (r *Reconciler) newNode(claim *sdav1alpha1.NodeClaim, tmpl *config.NodeTemplate) (*corev1.Node, error) {

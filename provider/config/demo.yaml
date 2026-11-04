@@ -28,3 +28,35 @@ pools:
   - {key: workload, value: batch, effect: NoSchedule}
   reserved: {cpu: 100m, memory: 512Mi}
   provisioningDelay: 5s
+
+# The pools below belong to single scenarios. Their scenario taint keeps the
+# other scenarios' pods off them.
+
+# S5: the same instance types with different node configuration. cfg-b
+# reserves 4Gi of memory instead of 512Mi, so its s-4 has 12Gi allocatable
+# instead of 15.5Gi.
+- name: cfg-a
+  instanceTypes: [s-4, s-8]
+  zones: [zone-a]
+  taints:
+  - {key: scenario, value: s5, effect: NoSchedule}
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s
+- name: cfg-b
+  instanceTypes: [s-4, s-8]
+  zones: [zone-a]
+  taints:
+  - {key: scenario, value: s5, effect: NoSchedule}
+  reserved: {cpu: 100m, memory: 4Gi}
+  provisioningDelay: 5s
+
+# S6: the provider breaks the allocatable contract. It advertises the same
+# allocatable as general, but the pool's first node gets 2Gi less memory.
+- name: underdeliver
+  instanceTypes: [s-4, s-8]
+  zones: [zone-a]
+  taints:
+  - {key: scenario, value: s6, effect: NoSchedule}
+  reserved: {cpu: 100m, memory: 512Mi}
+  underDeliver: {resources: {memory: 2Gi}, nodes: 1}
+  provisioningDelay: 5s

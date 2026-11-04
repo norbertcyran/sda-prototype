@@ -79,6 +79,26 @@ type Pool struct {
 	Reserved corev1.ResourceList `json:"reserved,omitempty"`
 	// ProvisioningDelay is how long a node takes to appear after its claim is created.
 	ProvisioningDelay metav1.Duration `json:"provisioningDelay,omitempty"`
+	// UnderDeliver breaks the allocatable contract on purpose: affected nodes
+	// get less allocatable than the pool advertises, as when the provider's
+	// model of node overhead misses something. For demos and tests only.
+	UnderDeliver *UnderDeliver `json:"underDeliver,omitempty"`
+}
+
+// UnderDeliver describes nodes that get less allocatable than advertised.
+type UnderDeliver struct {
+	// Resources is how much less allocatable than advertised an affected node gets.
+	Resources corev1.ResourceList `json:"resources"`
+	// Nodes limits the shortfall to the pool's first nodes: a new node is
+	// affected while the pool has fewer than Nodes other nodes. 0 affects
+	// every node.
+	Nodes int `json:"nodes,omitempty"`
+}
+
+// Affects reports whether a new node gets less allocatable than advertised,
+// given how many other nodes the pool has.
+func (u *UnderDeliver) Affects(poolNodes int) bool {
+	return u != nil && (u.Nodes == 0 || poolNodes < u.Nodes)
 }
 
 // CapacityType is a purchasing option, priced relative to on-demand.
@@ -180,14 +200,25 @@ func (c *Config) validate() error {
 				errs = append(errs, fmt.Errorf("pool %s: label %q is set by the provider", pool.Name, key))
 			}
 		}
+		if u := pool.UnderDeliver; u != nil {
+			if len(u.Resources) == 0 || u.Nodes < 0 {
+				errs = append(errs, fmt.Errorf("pool %s: underDeliver needs resources and a non-negative node count", pool.Name))
+			}
+			for name, quantity := range u.Resources {
+				if quantity.Sign() <= 0 {
+					errs = append(errs, fmt.Errorf("pool %s: underDeliver.resources[%s] must be positive", pool.Name, name))
+				}
+			}
+		}
 	}
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
-	// Templates check reserved against capacity.
+	// Rendering the first node of each pool checks reserved against capacity
+	// and under-delivered resources against allocatable.
 	for _, pool := range c.Pools {
 		for _, name := range pool.InstanceTypes {
-			if _, err := c.Template(pool.Name, name); err != nil {
+			if _, err := c.Delivered(pool.Name, name, 0); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -215,7 +246,8 @@ func (c *Config) InstanceType(name string) (*InstanceType, bool) {
 
 // Template renders the node template of an instance type in a pool. The
 // publisher advertises it and the actuator creates nodes from it, so the
-// advertised allocatable and the real one come from the same code.
+// advertised allocatable and the real one come from the same code, unless the
+// pool under-delivers on purpose (see Delivered).
 func (c *Config) Template(poolName, typeName string) (*NodeTemplate, error) {
 	pool, ok := c.Pool(poolName)
 	if !ok {
@@ -258,6 +290,33 @@ func (c *Config) Template(poolName, typeName string) (*NodeTemplate, error) {
 		Capacity:    capacity,
 		Allocatable: allocatable,
 	}, nil
+}
+
+// Delivered renders the template of a new node of a pool and instance type,
+// given how many other nodes the pool has. It's Template unless the pool
+// under-delivers to the node; the publisher keeps advertising Template either
+// way, which is what breaks the contract.
+func (c *Config) Delivered(poolName, typeName string, poolNodes int) (*NodeTemplate, error) {
+	tmpl, err := c.Template(poolName, typeName)
+	if err != nil {
+		return nil, err
+	}
+	pool, _ := c.Pool(poolName)
+	if !pool.UnderDeliver.Affects(poolNodes) {
+		return tmpl, nil
+	}
+	for name, shortfall := range pool.UnderDeliver.Resources {
+		available, ok := tmpl.Allocatable[name]
+		if !ok {
+			return nil, fmt.Errorf("pool %s under-delivers %s, which instance type %s doesn't have", poolName, name, typeName)
+		}
+		available.Sub(shortfall)
+		if available.Sign() < 0 {
+			return nil, fmt.Errorf("pool %s under-delivers more %s than instance type %s has allocatable", poolName, name, typeName)
+		}
+		tmpl.Allocatable[name] = available
+	}
+	return tmpl, nil
 }
 
 // Offerings lists the zones and capacity types an instance type can be
