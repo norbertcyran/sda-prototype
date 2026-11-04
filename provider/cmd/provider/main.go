@@ -28,9 +28,11 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	expandedv1alpha1 "example.com/sda-prototype/api/expanded/v1alpha1"
+	factorizedv1alpha1 "example.com/sda-prototype/api/factorized/v1alpha1"
 	sdav1alpha1 "example.com/sda-prototype/api/sda/v1alpha1"
 	"example.com/sda-prototype/provider/pkg/actuator"
 	"example.com/sda-prototype/provider/pkg/config"
@@ -46,7 +48,7 @@ func main() {
 
 func run() error {
 	configPath := flag.String("config", "provider/config/demo.yaml", "Path to the provider config.")
-	capacityModel := flag.String("capacity-model", "expanded", "Capacity model to publish: expanded.")
+	capacityModel := flag.String("capacity-model", "expanded", "Capacity model to publish: expanded or factorized.")
 	zapOpts := zap.Options{Development: true}
 	zapOpts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -61,6 +63,7 @@ func run() error {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(sdav1alpha1.AddToScheme(scheme))
 	utilruntime.Must(expandedv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(factorizedv1alpha1.AddToScheme(scheme))
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
@@ -71,13 +74,17 @@ func run() error {
 		return fmt.Errorf("creating manager: %w", err)
 	}
 
+	var publisher manager.Runnable
 	switch *capacityModel {
 	case "expanded":
-		if err := mgr.Add(&publish.Expanded{Client: mgr.GetClient(), Config: cfg}); err != nil {
-			return err
-		}
+		publisher = &publish.Expanded{Client: mgr.GetClient(), Config: cfg}
+	case "factorized":
+		publisher = &publish.Factorized{Client: mgr.GetClient(), Config: cfg}
 	default:
-		return fmt.Errorf("unknown capacity model %q, supported: expanded", *capacityModel)
+		return fmt.Errorf("unknown capacity model %q, supported: expanded, factorized", *capacityModel)
+	}
+	if err := mgr.Add(publisher); err != nil {
+		return err
 	}
 	if err := (&actuator.Reconciler{Client: mgr.GetClient(), Scheme: scheme, Config: cfg}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up actuator: %w", err)

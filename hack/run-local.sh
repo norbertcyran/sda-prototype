@@ -5,7 +5,7 @@
 #   hack/run-local.sh start|stop|restart|status
 #
 # Environment:
-#   CAPACITY_MODEL       capacity model for the scheduler and provider (default: expanded)
+#   CAPACITY_MODEL       capacity model for the scheduler and provider: expanded (default) or factorized
 #   PROVIDER_CONFIG      provider config file (default: provider/config/demo.yaml)
 #   SCHEDULER_VERBOSITY  scheduler log verbosity (default: 2)
 
