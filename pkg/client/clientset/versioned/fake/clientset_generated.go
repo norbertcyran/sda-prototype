@@ -22,6 +22,8 @@ import (
 	clientset "example.com/sda-prototype/pkg/client/clientset/versioned"
 	expandedv1alpha1 "example.com/sda-prototype/pkg/client/clientset/versioned/typed/expanded/v1alpha1"
 	fakeexpandedv1alpha1 "example.com/sda-prototype/pkg/client/clientset/versioned/typed/expanded/v1alpha1/fake"
+	factorizedv1alpha1 "example.com/sda-prototype/pkg/client/clientset/versioned/typed/factorized/v1alpha1"
+	fakefactorizedv1alpha1 "example.com/sda-prototype/pkg/client/clientset/versioned/typed/factorized/v1alpha1/fake"
 	sdav1alpha1 "example.com/sda-prototype/pkg/client/clientset/versioned/typed/sda/v1alpha1"
 	fakesdav1alpha1 "example.com/sda-prototype/pkg/client/clientset/versioned/typed/sda/v1alpha1/fake"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,6 +102,11 @@ var (
 // ExpandedV1alpha1 retrieves the ExpandedV1alpha1Client
 func (c *Clientset) ExpandedV1alpha1() expandedv1alpha1.ExpandedV1alpha1Interface {
 	return &fakeexpandedv1alpha1.FakeExpandedV1alpha1{Fake: &c.Fake}
+}
+
+// FactorizedV1alpha1 retrieves the FactorizedV1alpha1Client
+func (c *Clientset) FactorizedV1alpha1() factorizedv1alpha1.FactorizedV1alpha1Interface {
+	return &fakefactorizedv1alpha1.FakeFactorizedV1alpha1{Fake: &c.Fake}
 }
 
 // SdaV1alpha1 retrieves the SdaV1alpha1Client

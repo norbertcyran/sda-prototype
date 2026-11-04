@@ -26,6 +26,7 @@ import (
 
 	versioned "example.com/sda-prototype/pkg/client/clientset/versioned"
 	expanded "example.com/sda-prototype/pkg/client/informers/externalversions/expanded"
+	factorized "example.com/sda-prototype/pkg/client/informers/externalversions/factorized"
 	internalinterfaces "example.com/sda-prototype/pkg/client/informers/externalversions/internalinterfaces"
 	sda "example.com/sda-prototype/pkg/client/informers/externalversions/sda"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -327,11 +328,16 @@ type SharedInformerFactory interface {
 	InformerFor(obj runtime.Object, newFunc internalinterfaces.NewInformerFunc) cache.SharedIndexInformer
 
 	Expanded() expanded.Interface
+	Factorized() factorized.Interface
 	Sda() sda.Interface
 }
 
 func (f *sharedInformerFactory) Expanded() expanded.Interface {
 	return expanded.New(f, f.namespace, f.tweakListOptions)
+}
+
+func (f *sharedInformerFactory) Factorized() factorized.Interface {
+	return factorized.New(f, f.namespace, f.tweakListOptions)
 }
 
 func (f *sharedInformerFactory) Sda() sda.Interface {

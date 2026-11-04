@@ -23,6 +23,7 @@ import (
 	http "net/http"
 
 	expandedv1alpha1 "example.com/sda-prototype/pkg/client/clientset/versioned/typed/expanded/v1alpha1"
+	factorizedv1alpha1 "example.com/sda-prototype/pkg/client/clientset/versioned/typed/factorized/v1alpha1"
 	sdav1alpha1 "example.com/sda-prototype/pkg/client/clientset/versioned/typed/sda/v1alpha1"
 	discovery "k8s.io/client-go/discovery"
 	rest "k8s.io/client-go/rest"
@@ -32,19 +33,26 @@ import (
 type Interface interface {
 	Discovery() discovery.DiscoveryInterfaces
 	ExpandedV1alpha1() expandedv1alpha1.ExpandedV1alpha1Interface
+	FactorizedV1alpha1() factorizedv1alpha1.FactorizedV1alpha1Interface
 	SdaV1alpha1() sdav1alpha1.SdaV1alpha1Interface
 }
 
 // Clientset contains the clients for groups.
 type Clientset struct {
 	*discovery.DiscoveryClient
-	expandedV1alpha1 *expandedv1alpha1.ExpandedV1alpha1Client
-	sdaV1alpha1      *sdav1alpha1.SdaV1alpha1Client
+	expandedV1alpha1   *expandedv1alpha1.ExpandedV1alpha1Client
+	factorizedV1alpha1 *factorizedv1alpha1.FactorizedV1alpha1Client
+	sdaV1alpha1        *sdav1alpha1.SdaV1alpha1Client
 }
 
 // ExpandedV1alpha1 retrieves the ExpandedV1alpha1Client
 func (c *Clientset) ExpandedV1alpha1() expandedv1alpha1.ExpandedV1alpha1Interface {
 	return c.expandedV1alpha1
+}
+
+// FactorizedV1alpha1 retrieves the FactorizedV1alpha1Client
+func (c *Clientset) FactorizedV1alpha1() factorizedv1alpha1.FactorizedV1alpha1Interface {
+	return c.factorizedV1alpha1
 }
 
 // SdaV1alpha1 retrieves the SdaV1alpha1Client
@@ -100,6 +108,10 @@ func NewForConfigAndClient(c *rest.Config, httpClient *http.Client) (*Clientset,
 	if err != nil {
 		return nil, err
 	}
+	cs.factorizedV1alpha1, err = factorizedv1alpha1.NewForConfigAndClient(&configShallowCopy, httpClient)
+	if err != nil {
+		return nil, err
+	}
 	cs.sdaV1alpha1, err = sdav1alpha1.NewForConfigAndClient(&configShallowCopy, httpClient)
 	if err != nil {
 		return nil, err
@@ -126,6 +138,7 @@ func NewForConfigOrDie(c *rest.Config) *Clientset {
 func New(c rest.Interface) *Clientset {
 	var cs Clientset
 	cs.expandedV1alpha1 = expandedv1alpha1.New(c)
+	cs.factorizedV1alpha1 = factorizedv1alpha1.New(c)
 	cs.sdaV1alpha1 = sdav1alpha1.New(c)
 
 	cs.DiscoveryClient = discovery.NewDiscoveryClient(c)

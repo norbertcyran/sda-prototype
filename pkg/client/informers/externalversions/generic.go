@@ -22,6 +22,7 @@ import (
 	fmt "fmt"
 
 	v1alpha1 "example.com/sda-prototype/api/expanded/v1alpha1"
+	factorizedv1alpha1 "example.com/sda-prototype/api/factorized/v1alpha1"
 	sdav1alpha1 "example.com/sda-prototype/api/sda/v1alpha1"
 	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	cache "k8s.io/client-go/tools/cache"
@@ -56,6 +57,14 @@ func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource
 	// Group=expanded.sda.x-k8s.io, Version=v1alpha1
 	case v1alpha1.SchemeGroupVersion.WithResource("instancetypes"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Expanded().V1alpha1().InstanceTypes().Informer()}, nil
+
+		// Group=factorized.sda.x-k8s.io, Version=v1alpha1
+	case factorizedv1alpha1.SchemeGroupVersion.WithResource("capacitypools"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Factorized().V1alpha1().CapacityPools().Informer()}, nil
+	case factorizedv1alpha1.SchemeGroupVersion.WithResource("instancetypes"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Factorized().V1alpha1().InstanceTypes().Informer()}, nil
+	case factorizedv1alpha1.SchemeGroupVersion.WithResource("shapeprofiles"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Factorized().V1alpha1().ShapeProfiles().Informer()}, nil
 
 		// Group=sda.x-k8s.io, Version=v1alpha1
 	case sdav1alpha1.SchemeGroupVersion.WithResource("nodeclaims"):

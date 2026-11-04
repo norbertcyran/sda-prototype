@@ -14,34 +14,21 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package publish turns the provider config into the API objects of a
-// capacity model.
 package publish
 
 import (
 	"context"
 	"fmt"
 	"strconv"
-	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	expandedv1alpha1 "example.com/sda-prototype/api/expanded/v1alpha1"
 	sdav1alpha1 "example.com/sda-prototype/api/sda/v1alpha1"
 	"example.com/sda-prototype/provider/pkg/config"
-)
-
-const (
-	managedByLabel = "app.kubernetes.io/managed-by"
-	managedByValue = "sda-kwok-provider"
-
-	// resyncPeriod is how often published objects are reconciled with the
-	// config, which also reverts manual edits.
-	resyncPeriod = 30 * time.Second
 )
 
 // Expanded publishes the expanded capacity model: one InstanceType per (pool,
@@ -54,25 +41,13 @@ type Expanded struct {
 // Start publishes and then keeps the objects in sync until ctx is done. It
 // implements manager.Runnable.
 func (p *Expanded) Start(ctx context.Context) error {
-	logger := log.FromContext(ctx).WithName("publisher")
-	ticker := time.NewTicker(resyncPeriod)
-	defer ticker.Stop()
-	for {
-		if err := p.Publish(ctx); err != nil {
-			logger.Error(err, "Publishing InstanceTypes failed")
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
-	}
+	return keepPublished(ctx, "expanded", p.Publish)
 }
 
 // Publish creates or updates the InstanceTypes the config describes and
 // deletes the ones it no longer does.
 func (p *Expanded) Publish(ctx context.Context) error {
-	desired, err := p.desired()
+	desired, err := p.Desired()
 	if err != nil {
 		return err
 	}
@@ -86,23 +61,12 @@ func (p *Expanded) Publish(ctx context.Context) error {
 			return fmt.Errorf("publishing InstanceType %s: %w", want.Name, err)
 		}
 	}
-	var published expandedv1alpha1.InstanceTypeList
-	if err := p.Client.List(ctx, &published, client.MatchingLabels{managedByLabel: managedByValue}); err != nil {
-		return err
-	}
-	for i := range published.Items {
-		stale := &published.Items[i]
-		if _, ok := desired[stale.Name]; ok {
-			continue
-		}
-		if err := p.Client.Delete(ctx, stale); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("deleting stale InstanceType %s: %w", stale.Name, err)
-		}
-	}
-	return nil
+	return prune(ctx, p.Client, "InstanceType", &expandedv1alpha1.InstanceTypeList{}, sets.KeySet(desired))
 }
 
-func (p *Expanded) desired() (map[string]*expandedv1alpha1.InstanceType, error) {
+// Desired renders the InstanceTypes of the expanded model from the config,
+// by name.
+func (p *Expanded) Desired() (map[string]*expandedv1alpha1.InstanceType, error) {
 	desired := map[string]*expandedv1alpha1.InstanceType{}
 	for _, pool := range p.Config.Pools {
 		for _, typeName := range pool.InstanceTypes {

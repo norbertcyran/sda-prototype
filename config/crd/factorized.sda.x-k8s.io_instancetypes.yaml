@@ -1,0 +1,97 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: instancetypes.factorized.sda.x-k8s.io
+spec:
+  group: factorized.sda.x-k8s.io
+  names:
+    kind: InstanceType
+    listKind: InstanceTypeList
+    plural: instancetypes
+    shortNames:
+    - fit
+    singular: instancetype
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.capacity.cpu
+      name: CPU
+      type: string
+    - jsonPath: .spec.capacity.memory
+      name: Memory
+      type: string
+    - jsonPath: .spec.basePrice
+      name: Price
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          InstanceType is one entry of the hardware catalog: a provider instance type
+          with its raw capacity, hardware labels and list price. None of that depends
+          on a pool, so all pools share one object per instance type. The name is the
+          instance type name.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: InstanceTypeSpec holds the facts that depend only on the
+              hardware.
+            properties:
+              basePrice:
+                description: |-
+                  BasePrice is the on-demand hourly price as a decimal string. Pools adjust
+                  it with price modifiers. Units are arbitrary but must be the same across
+                  the catalog.
+                pattern: ^[0-9]+(\.[0-9]+)?$
+                type: string
+              capacity:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: |-
+                  Capacity is the raw capacity of a node of this type. What a pool's node
+                  configuration reserves is subtracted in the pool's ShapeProfile.
+                type: object
+              labels:
+                additionalProperties:
+                  type: string
+                description: |-
+                  Labels are the labels every node of this type carries in any pool, e.g.
+                  node.kubernetes.io/instance-type, kubernetes.io/arch and kubernetes.io/os.
+                  Pools select catalog entries by them.
+                type: object
+            required:
+            - basePrice
+            - capacity
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

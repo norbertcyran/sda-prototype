@@ -53,6 +53,11 @@ const (
 	// (pool, instance type).
 	ModelExpanded = "expanded"
 
+	// ModelFactorized selects the factorized capacity model: a catalog of
+	// InstanceTypes shared by all pools, CapacityPools, and ShapeProfiles
+	// shared by pools with the same node configuration.
+	ModelFactorized = "factorized"
+
 	claimNamePrefix = "nc-"
 
 	// assumeTTL bounds how long a created claim counts without the informer
@@ -66,8 +71,8 @@ const (
 
 // Args are the plugin arguments in the scheduler configuration.
 type Args struct {
-	// CapacityModel selects the representation of potential capacity.
-	// Default: expanded.
+	// CapacityModel selects the representation of potential capacity:
+	// expanded or factorized. Default: expanded.
 	CapacityModel string `json:"capacityModel,omitempty"`
 }
 
@@ -115,8 +120,15 @@ func New(ctx context.Context, obj runtime.Object, h fwk.Handle) (fwk.Plugin, err
 	switch args.CapacityModel {
 	case ModelExpanded:
 		source = &expandedSource{instanceTypes: factory.Expanded().V1alpha1().InstanceTypes().Lister()}
+	case ModelFactorized:
+		informers := factory.Factorized().V1alpha1()
+		source = &factorizedSource{
+			instanceTypes: informers.InstanceTypes().Lister(),
+			pools:         informers.CapacityPools().Lister(),
+			profiles:      informers.ShapeProfiles().Lister(),
+		}
 	default:
-		return nil, fmt.Errorf("unknown capacityModel %q, supported: %q", args.CapacityModel, ModelExpanded)
+		return nil, fmt.Errorf("unknown capacityModel %q, supported: %q, %q", args.CapacityModel, ModelExpanded, ModelFactorized)
 	}
 
 	pl := &PotentialCapacity{

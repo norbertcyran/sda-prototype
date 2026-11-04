@@ -61,6 +61,25 @@ type InstanceType struct {
 	Price float64 `json:"price"`
 }
 
+// Capacity is the raw capacity of a node of this type, the same in every pool.
+func (it *InstanceType) Capacity() corev1.ResourceList {
+	return corev1.ResourceList{
+		corev1.ResourceCPU:    it.CPU.DeepCopy(),
+		corev1.ResourceMemory: it.Memory.DeepCopy(),
+		corev1.ResourcePods:   *resource.NewQuantity(it.Pods, resource.DecimalSI),
+	}
+}
+
+// HardwareLabels are the labels a node of this type carries in every pool.
+// The factorized model publishes them in the shared catalog.
+func (it *InstanceType) HardwareLabels() map[string]string {
+	return map[string]string{
+		corev1.LabelInstanceTypeStable: it.Name,
+		corev1.LabelOSStable:           "linux",
+		corev1.LabelArchStable:         "amd64",
+	}
+}
+
 // Pool is a set of nodes that share labels, taints and node configuration.
 type Pool struct {
 	Name string `json:"name"`
@@ -260,11 +279,7 @@ func (c *Config) Template(poolName, typeName string) (*NodeTemplate, error) {
 	if !ok {
 		return nil, fmt.Errorf("unknown instance type %q", typeName)
 	}
-	capacity := corev1.ResourceList{
-		corev1.ResourceCPU:    it.CPU.DeepCopy(),
-		corev1.ResourceMemory: it.Memory.DeepCopy(),
-		corev1.ResourcePods:   *resource.NewQuantity(it.Pods, resource.DecimalSI),
-	}
+	capacity := it.Capacity()
 	allocatable := capacity.DeepCopy()
 	for name, reserved := range pool.Reserved {
 		available, ok := allocatable[name]
@@ -277,12 +292,8 @@ func (c *Config) Template(poolName, typeName string) (*NodeTemplate, error) {
 		}
 		allocatable[name] = available
 	}
-	nodeLabels := map[string]string{
-		corev1.LabelInstanceTypeStable: it.Name,
-		corev1.LabelOSStable:           "linux",
-		corev1.LabelArchStable:         "amd64",
-		sdav1alpha1.LabelPool:          pool.Name,
-	}
+	nodeLabels := it.HardwareLabels()
+	nodeLabels[sdav1alpha1.LabelPool] = pool.Name
 	maps.Copy(nodeLabels, pool.Labels)
 	return &NodeTemplate{
 		Labels:      nodeLabels,

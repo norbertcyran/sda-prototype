@@ -1,0 +1,247 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: capacitypools.factorized.sda.x-k8s.io
+spec:
+  group: factorized.sda.x-k8s.io
+  names:
+    kind: CapacityPool
+    listKind: CapacityPoolList
+    plural: capacitypools
+    shortNames:
+    - fcp
+    singular: capacitypool
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.shapeProfile
+      name: ShapeProfile
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          CapacityPool describes a space of nodes the provider can create: which
+          catalog entries can back them, which values the open dimensions can take,
+          what every node carries, and how prices are adjusted. The name is the pool
+          name used in NodeClaims and in the sda.x-k8s.io/pool label.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              CapacityPoolSpec holds the facts that depend on the pool. Ranges are stored,
+              not enumerated: the scheduler expands them into candidates.
+            properties:
+              instanceTypeSelector:
+                description: |-
+                  InstanceTypeSelector selects the catalog InstanceTypes that can back
+                  nodes of this pool, by their labels. All requirements must match; an
+                  empty selector selects the whole catalog.
+                items:
+                  description: |-
+                    A node selector requirement is a selector that contains values, a key, and an operator
+                    that relates the key and values.
+                  properties:
+                    key:
+                      description: The label key that the selector applies to.
+                      type: string
+                    operator:
+                      description: |-
+                        Represents a key's relationship to a set of values.
+                        Valid operators are In, NotIn, Exists, DoesNotExist. Gt, and Lt.
+                      type: string
+                    values:
+                      description: |-
+                        An array of string values. If the operator is In or NotIn,
+                        the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                        the values array must be empty. If the operator is Gt or Lt, the values
+                        array must have a single element, which will be interpreted as an integer.
+                        This array is replaced during a strategic merge patch.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - key
+                  - operator
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              priceModifiers:
+                description: |-
+                  PriceModifiers adjust catalog prices for this pool. The effective price
+                  of a node is the catalog base price times the multipliers of all
+                  modifiers whose requirements match the node's labels.
+                items:
+                  description: |-
+                    PriceModifier multiplies the price of the nodes it selects, e.g. a spot
+                    discount. A rule replaces rewriting the price of every offering it covers.
+                  properties:
+                    multiplier:
+                      description: Multiplier is a decimal string, e.g. "0.3" for
+                        a 70% discount.
+                      pattern: ^[0-9]+(\.[0-9]+)?$
+                      type: string
+                    requirements:
+                      description: |-
+                        Requirements select the nodes the modifier applies to, by their labels:
+                        catalog labels, pool labels, zone and capacity type. All requirements
+                        must match; no requirements match every node of the pool.
+                      items:
+                        description: |-
+                          A node selector requirement is a selector that contains values, a key, and an operator
+                          that relates the key and values.
+                        properties:
+                          key:
+                            description: The label key that the selector applies to.
+                            type: string
+                          operator:
+                            description: |-
+                              Represents a key's relationship to a set of values.
+                              Valid operators are In, NotIn, Exists, DoesNotExist. Gt, and Lt.
+                            type: string
+                          values:
+                            description: |-
+                              An array of string values. If the operator is In or NotIn,
+                              the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                              the values array must be empty. If the operator is Gt or Lt, the values
+                              array must have a single element, which will be interpreted as an integer.
+                              This array is replaced during a strategic merge patch.
+                            items:
+                              type: string
+                            type: array
+                            x-kubernetes-list-type: atomic
+                        required:
+                        - key
+                        - operator
+                        type: object
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - multiplier
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              requirements:
+                description: |-
+                  Requirements list the values the open dimensions can take. Every node of
+                  the pool gets exactly one value of each, which the scheduler pins in the
+                  NodeClaim. Both topology.kubernetes.io/zone and sda.x-k8s.io/capacity-type
+                  must be listed, with operator In; other keys aren't supported yet.
+                items:
+                  description: |-
+                    A node selector requirement is a selector that contains values, a key, and an operator
+                    that relates the key and values.
+                  properties:
+                    key:
+                      description: The label key that the selector applies to.
+                      type: string
+                    operator:
+                      description: |-
+                        Represents a key's relationship to a set of values.
+                        Valid operators are In, NotIn, Exists, DoesNotExist. Gt, and Lt.
+                      type: string
+                    values:
+                      description: |-
+                        An array of string values. If the operator is In or NotIn,
+                        the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                        the values array must be empty. If the operator is Gt or Lt, the values
+                        array must have a single element, which will be interpreted as an integer.
+                        This array is replaced during a strategic merge patch.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - key
+                  - operator
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              template:
+                description: |-
+                  Template holds what every node of the pool carries, whatever its
+                  instance type, zone and capacity type.
+                properties:
+                  labels:
+                    additionalProperties:
+                      type: string
+                    description: Labels are added to the catalog labels of the instance
+                      type.
+                    type: object
+                  taints:
+                    description: Taints are set on every node of the pool.
+                    items:
+                      description: |-
+                        The node this Taint is attached to has the "effect" on
+                        any pod that does not tolerate the Taint.
+                      properties:
+                        effect:
+                          description: |-
+                            Required. The effect of the taint on pods
+                            that do not tolerate the taint.
+                            Valid effects are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: Required. The taint key to be applied to a
+                            node.
+                          type: string
+                        timeAdded:
+                          description: TimeAdded represents the time at which the
+                            taint was added.
+                          format: date-time
+                          type: string
+                        value:
+                          description: The taint value corresponding to the taint
+                            key.
+                          type: string
+                      required:
+                      - effect
+                      - key
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
+            required:
+            - requirements
+            type: object
+          status:
+            description: CapacityPoolStatus is written by the provider.
+            properties:
+              shapeProfile:
+                description: |-
+                  ShapeProfile names the ShapeProfile with the allocatable of this pool's
+                  instance types under its current node configuration. Pools with the same
+                  configuration share a profile. The scheduler ignores the pool until the
+                  profile exists.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

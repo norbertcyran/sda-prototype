@@ -20,6 +20,7 @@ package fake
 
 import (
 	expandedv1alpha1 "example.com/sda-prototype/api/expanded/v1alpha1"
+	factorizedv1alpha1 "example.com/sda-prototype/api/factorized/v1alpha1"
 	sdav1alpha1 "example.com/sda-prototype/api/sda/v1alpha1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
@@ -33,6 +34,7 @@ var codecs = serializer.NewCodecFactory(scheme)
 
 var localSchemeBuilder = runtime.SchemeBuilder{
 	expandedv1alpha1.AddToScheme,
+	factorizedv1alpha1.AddToScheme,
 	sdav1alpha1.AddToScheme,
 }
 
