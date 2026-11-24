@@ -21,5 +21,3 @@ package v1alpha1
 type CapacityPoolExpansion interface{}
 
 type InstanceTypeExpansion interface{}
-
-type ShapeProfileExpansion interface{}

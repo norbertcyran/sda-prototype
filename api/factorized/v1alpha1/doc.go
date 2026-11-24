@@ -15,11 +15,11 @@ limitations under the License.
 */
 
 // Package v1alpha1 contains the factorized capacity model. Each fact is stored
-// once, at the granularity of what it depends on: hardware in a catalog of
-// InstanceTypes shared by all pools, pool properties in CapacityPools, and
-// allocatable in ShapeProfiles shared by all pools with the same node
-// configuration. The scheduler joins them; the cross-product of pools,
-// instance types, zones and capacity types is never stored.
+// once, at the granularity of what it depends on: hardware, offerings and
+// their weights in a catalog of InstanceTypes shared by all pools; pool policy
+// and the allocatable of each instance type under the pool's node
+// configuration in CapacityPools. The scheduler joins them; the cross-product
+// of pools, instance types, zones and capacity types is never stored.
 //
 // +kubebuilder:object:generate=true
 // +groupName=factorized.sda.x-k8s.io

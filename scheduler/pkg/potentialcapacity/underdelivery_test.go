@@ -42,11 +42,11 @@ func TestPostFilterReordersUnderDeliveredTypeWithoutBound(t *testing.T) {
 		if len(created) != 1 || nominated != created[0].Name {
 			t.Fatalf("attempt %d: nominated to %q with %d new claims, want one new claim (status: %v)", attempt, nominated, len(created), status.Message())
 		}
-		if got := created[0].Spec.InstanceType; got != "s-4" {
+		if got := claimType(t, created[0]); got != "s-4" {
 			t.Fatalf("attempt %d: new claim for %s, want s-4, the cheapest type by advertised allocatable", attempt, got)
 		}
 		delivered := created[0].DeepCopy()
-		delivered.Status.Phase = sdav1alpha1.NodeClaimProvisioned
+		delivered.Status.Phase = sdav1alpha1.NodeClaimLaunched
 		claims = append(claims, delivered)
 		nodes = append(nodes, readyNode(delivered.Name))
 		pod = nominatedPod(pod, delivered.Name)

@@ -20,6 +20,7 @@ limitations under the License.
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -194,6 +195,21 @@ func (c *Config) validate() error {
 		}
 	}
 	pools := map[string]bool{}
+	// Offerings and their weights belong to the instance type, not the pool,
+	// so a capacity type must cost the same in every pool.
+	pricedIn := map[string]string{} // capacity type -> first pool that prices it
+	multipliers := map[string]float64{}
+	for _, pool := range c.Pools {
+		for _, ct := range pool.CapacityTypes {
+			first, seen := pricedIn[ct.Name]
+			if !seen {
+				pricedIn[ct.Name], multipliers[ct.Name] = pool.Name, ct.PriceMultiplier
+			} else if multipliers[ct.Name] != ct.PriceMultiplier {
+				errs = append(errs, fmt.Errorf("capacity type %s has price multiplier %v in pool %s but %v in pool %s; offerings are priced per instance type, the same in every pool",
+					ct.Name, multipliers[ct.Name], first, ct.PriceMultiplier, pool.Name))
+			}
+		}
+	}
 	for _, pool := range c.Pools {
 		if pool.Name == "" || pools[pool.Name] {
 			errs = append(errs, fmt.Errorf("pool names must be unique and non-empty: %q", pool.Name))
@@ -355,15 +371,27 @@ func (c *Config) Offerings(poolName, typeName string) ([]Offering, error) {
 	return offerings, nil
 }
 
-// Offers reports whether a pool offers an instance type in a zone and capacity type.
-func (c *Config) Offers(poolName, typeName, zone, capacityType string) bool {
-	offerings, err := c.Offerings(poolName, typeName)
-	if err != nil {
-		return false
+// InstanceTypeOfferings lists every zone and capacity type an instance type
+// can be provisioned in by some pool, with prices, sorted by zone and then
+// capacity type. Validation guarantees that the price doesn't depend on the
+// pool.
+func (c *Config) InstanceTypeOfferings(typeName string) []Offering {
+	var all []Offering
+	for _, pool := range c.Pools {
+		offerings, err := c.Offerings(pool.Name, typeName)
+		if err != nil {
+			continue // The pool doesn't offer the type.
+		}
+		for _, o := range offerings {
+			if !slices.ContainsFunc(all, func(seen Offering) bool { return seen.Zone == o.Zone && seen.CapacityType == o.CapacityType }) {
+				all = append(all, o)
+			}
+		}
 	}
-	return slices.ContainsFunc(offerings, func(o Offering) bool {
-		return o.Zone == zone && o.CapacityType == capacityType
+	slices.SortFunc(all, func(a, b Offering) int {
+		return cmp.Or(cmp.Compare(a.Zone, b.Zone), cmp.Compare(a.CapacityType, b.CapacityType))
 	})
+	return all
 }
 
 // NodeLabels returns all labels of a node: the template labels plus zone,

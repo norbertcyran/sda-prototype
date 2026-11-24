@@ -27,6 +27,8 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -54,8 +56,8 @@ const (
 	ModelExpanded = "expanded"
 
 	// ModelFactorized selects the factorized capacity model: a catalog of
-	// InstanceTypes shared by all pools, CapacityPools, and ShapeProfiles
-	// shared by pools with the same node configuration.
+	// InstanceTypes shared by all pools, and CapacityPools that own the
+	// allocatable of their instance types.
 	ModelFactorized = "factorized"
 
 	claimNamePrefix = "nc-"
@@ -86,7 +88,6 @@ type PotentialCapacity struct {
 	source     CandidateSource
 	claims     sdalisters.NodeClaimLister
 	client     versioned.Interface
-	nodes      corelisters.NodeLister
 	pods       corelisters.PodLister
 	daemonSets daemonSetOverhead
 	assumed    *assumeCache
@@ -113,7 +114,7 @@ func New(ctx context.Context, obj runtime.Object, h fwk.Handle) (fwk.Plugin, err
 	if err != nil {
 		return nil, fmt.Errorf("creating client: %w", err)
 	}
-	factory := sdainformers.NewSharedInformerFactory(client, 0)
+	factory := sdainformers.NewSharedInformerFactoryWithOptions(client, 0, sdainformers.WithTransform(dropManagedFields))
 	claimInformer := factory.Sda().V1alpha1().NodeClaims()
 
 	var source CandidateSource
@@ -125,7 +126,6 @@ func New(ctx context.Context, obj runtime.Object, h fwk.Handle) (fwk.Plugin, err
 		source = &factorizedSource{
 			instanceTypes: informers.InstanceTypes().Lister(),
 			pools:         informers.CapacityPools().Lister(),
-			profiles:      informers.ShapeProfiles().Lister(),
 		}
 	default:
 		return nil, fmt.Errorf("unknown capacityModel %q, supported: %q, %q", args.CapacityModel, ModelExpanded, ModelFactorized)
@@ -136,7 +136,6 @@ func New(ctx context.Context, obj runtime.Object, h fwk.Handle) (fwk.Plugin, err
 		source:     source,
 		claims:     claimInformer.Lister(),
 		client:     client,
-		nodes:      h.SharedInformerFactory().Core().V1().Nodes().Lister(),
 		pods:       h.SharedInformerFactory().Core().V1().Pods().Lister(),
 		daemonSets: daemonSetOverhead{daemonSets: h.SharedInformerFactory().Apps().V1().DaemonSets().Lister()},
 		assumed:    newAssumeCache(assumeTTL),
@@ -194,34 +193,59 @@ func New(ctx context.Context, obj runtime.Object, h fwk.Handle) (fwk.Plugin, err
 	return pl, nil
 }
 
+// dropManagedFields keeps managedFields out of the informer cache. They're
+// about half of each capacity object, and the plugin never reads them.
+// kube-scheduler drops them from its pod cache for the same reason.
+func dropManagedFields(obj interface{}) (interface{}, error) {
+	if accessor, err := meta.Accessor(obj); err == nil {
+		accessor.SetManagedFields(nil)
+	}
+	return obj, nil
+}
+
 // PostFilter runs after the pod failed to fit any existing node.
 func (pl *PotentialCapacity) PostFilter(ctx context.Context, state fwk.CycleState, pod *v1.Pod, _ fwk.NodeToStatusReader) (*fwk.PostFilterResult, *fwk.Status) {
 	logger := klog.FromContext(ctx)
+	if pod.Spec.NodeName != "" {
+		// A bound pod with a deferred resize is scheduled only to preempt pods
+		// on its own node; a new node can't help it.
+		return nil, fwk.NewStatus(fwk.Unschedulable, "bound pods don't use potential capacity")
+	}
 	if len(pod.Spec.ResourceClaims) > 0 {
 		return nil, fwk.NewStatus(fwk.Unschedulable, "pods with resource claims aren't supported on potential capacity yet")
+	}
+	if pinnedToNodes(pod) {
+		return nil, fwk.NewStatus(fwk.Unschedulable, "pods pinned to nodes by name don't get new capacity")
 	}
 	claims, err := pl.liveClaims()
 	if err != nil {
 		return nil, fwk.AsStatus(err)
 	}
 
-	// A pod nominated to a claim whose node isn't usable yet keeps waiting for
+	// A pod nominated to a claim whose node isn't ready yet keeps waiting for
 	// it. The nomination has to be returned again because DefaultPreemption,
 	// which runs first, clears it.
-	if name := pod.Status.NominatedNodeName; name != "" && containsClaim(claims, name) && !pl.nodeUsable(name) {
+	if name := pod.Status.NominatedNodeName; name != "" && containsClaim(claims, name) && !pl.nodeReadyInCycle(name) {
 		return nominate(name), fwk.NewStatus(fwk.Unschedulable, fmt.Sprintf("waiting for NodeClaim %s", name))
+	}
+
+	catalog, err := pl.source.Catalog()
+	if err != nil {
+		return nil, fwk.AsStatus(err)
 	}
 
 	// Pack the pod onto an in-flight claim with room for it. Pods already
 	// nominated to the claim are added by RunFilterPluginsWithNominatedPods.
 	for _, claim := range claims {
-		if pl.nodeExists(claim.Name) {
-			continue // A real node now; regular filtering already evaluated it.
+		if pl.nodeReadyInCycle(claim.Name) {
+			continue // Regular filtering already evaluated the claim's node.
 		}
-		c, err := pl.source.Lookup(claim.Spec.Pool, claim.Spec.InstanceType, claim.Spec.Zone, claim.Spec.CapacityType)
-		if err != nil {
-			return nil, fwk.AsStatus(err)
+		instanceType, zone, capacityType, ok := claimOffering(claim)
+		if !ok {
+			logger.V(2).Info("Skipping NodeClaim that leaves its offering open; packing onto it isn't supported yet", "nodeClaim", claim.Name)
+			continue
 		}
+		c := catalog.Lookup(claim.Spec.Pool, instanceType, zone, capacityType)
 		if c == nil || !pl.fits(ctx, state, pod, claim.Name, c) {
 			continue
 		}
@@ -230,11 +254,7 @@ func (pl *PotentialCapacity) PostFilter(ctx context.Context, state fwk.CycleStat
 	}
 
 	// Otherwise order the cheapest potential node the pod fits.
-	candidates, err := pl.source.Candidates()
-	if err != nil {
-		return nil, fwk.AsStatus(err)
-	}
-	sortCandidates(candidates)
+	candidates := catalog.Candidates()
 	requests := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{})
 	for _, c := range candidates {
 		// Cheap check before building a node; Filter does the exact one,
@@ -251,6 +271,20 @@ func (pl *PotentialCapacity) PostFilter(ctx context.Context, state fwk.CycleStat
 		return nominate(claim.Name), fwk.NewStatus(fwk.Unschedulable, fmt.Sprintf("created NodeClaim %s for %s", claim.Name, c))
 	}
 	return nil, fwk.NewStatus(fwk.Unschedulable, fmt.Sprintf("no potential node fits the pod (%d candidates)", len(candidates)))
+}
+
+// claimOffering returns the instance type, zone and capacity type of a claim:
+// what the provider resolved, or else what the requirements pin. The
+// scheduler pins all three when it creates a claim; ok is false for a claim
+// that leaves a choice to the provider and wasn't resolved yet.
+func claimOffering(claim *sdav1alpha1.NodeClaim) (instanceType, zone, capacityType string, ok bool) {
+	if r := claim.Status.Resolved; r != nil && r.InstanceType != "" && r.Zone != "" && r.CapacityType != "" {
+		return r.InstanceType, r.Zone, r.CapacityType, true
+	}
+	instanceType, okType := sdav1alpha1.SingleValue(claim.Spec.Requirements, v1.LabelInstanceTypeStable)
+	zone, okZone := sdav1alpha1.SingleValue(claim.Spec.Requirements, v1.LabelTopologyZone)
+	capacityType, okCapacity := sdav1alpha1.SingleValue(claim.Spec.Requirements, sdav1alpha1.LabelCapacityType)
+	return instanceType, zone, capacityType, okType && okZone && okCapacity
 }
 
 // fits runs the Filter plugins against the virtual node a candidate would
@@ -292,8 +326,25 @@ func (pl *PotentialCapacity) liveClaims() ([]*sdav1alpha1.NodeClaim, error) {
 	return claims, nil
 }
 
+// createClaim orders the candidate's node for the pod. The claim pins the
+// candidate's instance type, zone and capacity type, and asks for room for
+// the pod and the DaemonSet pods that will run next to it.
 func (pl *PotentialCapacity) createClaim(ctx context.Context, pod *v1.Pod, c *Candidate) (*sdav1alpha1.NodeClaim, error) {
-	var err error
+	daemonSetPods, err := pl.daemonSets.podsFor(klog.FromContext(ctx), newVirtualNode(virtualNodeName(c), c))
+	if err != nil {
+		return nil, fmt.Errorf("listing DaemonSets: %w", err)
+	}
+	spec := sdav1alpha1.NodeClaimSpec{
+		Pool:      c.Pool,
+		Resources: sdav1alpha1.NodeClaimResources{Requests: claimRequests(append([]*v1.Pod{pod}, daemonSetPods...))},
+		Requirements: []v1.NodeSelectorRequirement{
+			{Key: v1.LabelInstanceTypeStable, Operator: v1.NodeSelectorOpIn, Values: []string{c.InstanceType}},
+			{Key: v1.LabelTopologyZone, Operator: v1.NodeSelectorOpIn, Values: []string{c.Zone}},
+			{Key: sdav1alpha1.LabelCapacityType, Operator: v1.NodeSelectorOpIn, Values: []string{c.CapacityType}},
+		},
+		Labels: c.TemplateLabels,
+		Taints: c.Taints,
+	}
 	for range 3 {
 		claim := &sdav1alpha1.NodeClaim{
 			ObjectMeta: metav1.ObjectMeta{
@@ -301,12 +352,7 @@ func (pl *PotentialCapacity) createClaim(ctx context.Context, pod *v1.Pod, c *Ca
 				Labels:      map[string]string{sdav1alpha1.LabelPool: c.Pool},
 				Annotations: map[string]string{sdav1alpha1.AnnotationFirstPod: pod.Namespace + "/" + pod.Name},
 			},
-			Spec: sdav1alpha1.NodeClaimSpec{
-				Pool:         c.Pool,
-				InstanceType: c.InstanceType,
-				Zone:         c.Zone,
-				CapacityType: c.CapacityType,
-			},
+			Spec: *spec.DeepCopy(),
 		}
 		var created *sdav1alpha1.NodeClaim
 		created, err = pl.client.SdaV1alpha1().NodeClaims().Create(ctx, claim, metav1.CreateOptions{})
@@ -322,9 +368,18 @@ func (pl *PotentialCapacity) createClaim(ctx context.Context, pod *v1.Pod, c *Ca
 	return nil, err
 }
 
-func (pl *PotentialCapacity) nodeExists(name string) bool {
-	_, err := pl.nodes.Get(name)
-	return err == nil
+// claimRequests sums the requests of the pods planned on a node, counting
+// each pod against the node's pod capacity too.
+func claimRequests(pods []*v1.Pod) v1.ResourceList {
+	total := v1.ResourceList{v1.ResourcePods: *resource.NewQuantity(int64(len(pods)), resource.DecimalSI)}
+	for _, pod := range pods {
+		for name, quantity := range resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{}) {
+			sum := total[name]
+			sum.Add(quantity)
+			total[name] = sum
+		}
+	}
+	return total
 }
 
 // activateNominatedPods moves the pods nominated to a claim back to the active
@@ -350,11 +405,16 @@ func (pl *PotentialCapacity) activateNominatedPods(logger klog.Logger, claimName
 	pl.handle.Activate(logger, toActivate)
 }
 
-// nodeUsable reports whether a node exists and is ready. Until then, pods
-// nominated to its claim keep waiting instead of ordering another node.
-func (pl *PotentialCapacity) nodeUsable(name string) bool {
-	node, err := pl.nodes.Get(name)
-	return err == nil && nodeReady(node)
+// nodeReadyInCycle reports whether a node is ready as this scheduling cycle
+// sees it: in the cycle's snapshot. Until then, pods nominated to its claim
+// keep waiting instead of ordering another node. The node informer can be
+// ahead of the snapshot: when a claim's node turns ready, the pods activated
+// for it may be scheduled against a snapshot in which it isn't yet, and
+// Filter rejects it. Judging the node by the informer would then order a
+// duplicate.
+func (pl *PotentialCapacity) nodeReadyInCycle(name string) bool {
+	nodeInfo, err := pl.handle.SnapshotSharedLister().NodeInfos().Get(name)
+	return err == nil && nodeInfo.Node() != nil && nodeReady(nodeInfo.Node())
 }
 
 // onClaimNodeReady activates the pods nominated to a claim as soon as its node
@@ -384,6 +444,40 @@ func nodeReady(node *v1.Node) bool {
 
 func containsClaim(claims []*sdav1alpha1.NodeClaim, name string) bool {
 	return slices.ContainsFunc(claims, func(claim *sdav1alpha1.NodeClaim) bool { return claim.Name == name })
+}
+
+// pinnedToNodes reports whether the pod may only run on nodes it names: its
+// node selector sets the hostname, or every required node affinity term
+// requires a hostname or node name from a list. New nodes are named by the
+// provider, so new capacity can't help such a pod, e.g. one pinned to a node
+// that's gone or full. Karpenter ignores pods that select on the hostname, and
+// Cluster Autoscaler's template nodes never match them.
+func pinnedToNodes(pod *v1.Pod) bool {
+	if _, ok := pod.Spec.NodeSelector[v1.LabelHostname]; ok {
+		return true
+	}
+	required := requiredNodeAffinity(pod)
+	if required == nil || len(required.NodeSelectorTerms) == 0 {
+		return false
+	}
+	namesNodes := func(key string) func(v1.NodeSelectorRequirement) bool {
+		return func(r v1.NodeSelectorRequirement) bool { return r.Key == key && r.Operator == v1.NodeSelectorOpIn }
+	}
+	for _, term := range required.NodeSelectorTerms {
+		// Terms are ORed: one that doesn't name nodes allows new ones.
+		if !slices.ContainsFunc(term.MatchExpressions, namesNodes(v1.LabelHostname)) &&
+			!slices.ContainsFunc(term.MatchFields, namesNodes(metav1.ObjectNameField)) {
+			return false
+		}
+	}
+	return true
+}
+
+func requiredNodeAffinity(pod *v1.Pod) *v1.NodeSelector {
+	if affinity := pod.Spec.Affinity; affinity != nil && affinity.NodeAffinity != nil {
+		return affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+	}
+	return nil
 }
 
 func nominate(nodeName string) *fwk.PostFilterResult {

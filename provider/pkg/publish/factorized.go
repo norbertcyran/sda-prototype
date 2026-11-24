@@ -18,9 +18,6 @@ package publish
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -37,17 +34,10 @@ import (
 	"example.com/sda-prototype/provider/pkg/config"
 )
 
-// notNodeConfig lists the pool fields (by JSON name) known not to affect
-// allocatable. Every other field counts as node configuration, so a field
-// added later changes the hash and splits profiles instead of silently
-// sharing a wrong shape. Today that leaves only reserved. underDeliver is
-// excluded because it simulates the provider breaking its contract: what it
-// advertises must not reflect it.
-var notNodeConfig = []string{"name", "instanceTypes", "zones", "capacityTypes", "labels", "taints", "provisioningDelay", "underDeliver"}
-
 // Factorized publishes the factorized capacity model: one catalog InstanceType
-// per instance type, one CapacityPool per pool and one ShapeProfile per
-// distinct node configuration.
+// per instance type, with the offerings of every pool that has it, and one
+// CapacityPool per pool, with the allocatable of its instance types in its
+// status.
 type Factorized struct {
 	Client client.Client
 	Config *config.Config
@@ -57,7 +47,6 @@ type Factorized struct {
 type FactorizedObjects struct {
 	InstanceTypes []*factorizedv1alpha1.InstanceType
 	CapacityPools []*factorizedv1alpha1.CapacityPool
-	ShapeProfiles []*factorizedv1alpha1.ShapeProfile
 }
 
 // Start publishes and then keeps the objects in sync until ctx is done. It
@@ -67,23 +56,12 @@ func (p *Factorized) Start(ctx context.Context) error {
 }
 
 // Publish creates or updates the objects the config describes and deletes the
-// ones it no longer does. Profiles are written before pools reference them and
-// deleted only after no pool does, so a pool's reference never dangles for
-// longer than it takes to create the pool and then set its status.
+// ones it no longer does. Instance types are written before the pools that
+// list them, and deleted after.
 func (p *Factorized) Publish(ctx context.Context) error {
 	desired, err := p.Desired()
 	if err != nil {
 		return err
-	}
-	for _, want := range desired.ShapeProfiles {
-		got := &factorizedv1alpha1.ShapeProfile{ObjectMeta: metav1.ObjectMeta{Name: want.Name}}
-		if _, err := controllerutil.CreateOrUpdate(ctx, p.Client, got, func() error {
-			got.Labels = want.Labels
-			got.Status = want.Status
-			return nil
-		}); err != nil {
-			return fmt.Errorf("publishing ShapeProfile %s: %w", want.Name, err)
-		}
 	}
 	for _, want := range desired.InstanceTypes {
 		got := &factorizedv1alpha1.InstanceType{ObjectMeta: metav1.ObjectMeta{Name: want.Name}}
@@ -103,14 +81,12 @@ func (p *Factorized) Publish(ctx context.Context) error {
 	if err := prune(ctx, p.Client, "CapacityPool", &factorizedv1alpha1.CapacityPoolList{}, names(desired.CapacityPools)); err != nil {
 		return err
 	}
-	if err := prune(ctx, p.Client, "ShapeProfile", &factorizedv1alpha1.ShapeProfileList{}, names(desired.ShapeProfiles)); err != nil {
-		return err
-	}
 	return prune(ctx, p.Client, "InstanceType", &factorizedv1alpha1.InstanceTypeList{}, names(desired.InstanceTypes))
 }
 
 // publishPool writes the spec and then the status, which is a subresource and
-// can't be written together with the spec.
+// can't be written together with the spec. Until the status is written, the
+// scheduler doesn't offer the pool's instance types.
 func (p *Factorized) publishPool(ctx context.Context, want *factorizedv1alpha1.CapacityPool) error {
 	got := &factorizedv1alpha1.CapacityPool{ObjectMeta: metav1.ObjectMeta{Name: want.Name}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, p.Client, got, func() error {
@@ -120,10 +96,12 @@ func (p *Factorized) publishPool(ctx context.Context, want *factorizedv1alpha1.C
 	}); err != nil {
 		return fmt.Errorf("publishing CapacityPool %s: %w", want.Name, err)
 	}
-	if equality.Semantic.DeepEqual(got.Status, want.Status) {
+	if equality.Semantic.DeepEqual(got.Status.InstanceTypes, want.Status.InstanceTypes) {
 		return nil
 	}
-	got.Status = want.Status
+	// Only the instance types are the publisher's; unavailable entries and
+	// conditions are written by whoever observes them.
+	got.Status.InstanceTypes = want.Status.InstanceTypes
 	if err := p.Client.Status().Update(ctx, got); err != nil {
 		return fmt.Errorf("publishing CapacityPool %s status: %w", want.Name, err)
 	}
@@ -135,85 +113,51 @@ func (p *Factorized) Desired() (*FactorizedObjects, error) {
 	objects := &FactorizedObjects{}
 	for i := range p.Config.InstanceTypes {
 		it := &p.Config.InstanceTypes[i]
-		objects.InstanceTypes = append(objects.InstanceTypes, &factorizedv1alpha1.InstanceType{
+		catalogEntry := &factorizedv1alpha1.InstanceType{
 			ObjectMeta: metav1.ObjectMeta{Name: it.Name, Labels: map[string]string{managedByLabel: managedByValue}},
 			Spec: factorizedv1alpha1.InstanceTypeSpec{
-				Capacity:  it.Capacity(),
-				Labels:    it.HardwareLabels(),
-				BasePrice: formatDecimal(it.Price),
+				Capacity: it.Capacity(),
+				Labels:   it.HardwareLabels(),
 			},
-		})
+		}
+		for _, o := range p.Config.InstanceTypeOfferings(it.Name) {
+			catalogEntry.Spec.Offerings = append(catalogEntry.Spec.Offerings, factorizedv1alpha1.Offering{
+				Zone:         o.Zone,
+				CapacityType: o.CapacityType,
+				Weight:       formatDecimal(o.Price),
+			})
+		}
+		objects.InstanceTypes = append(objects.InstanceTypes, catalogEntry)
 	}
-
-	type renderedShape struct {
-		allocatable corev1.ResourceList
-		pool        string
-	}
-	// shapes holds the allocatable of each instance type per profile name.
-	shapes := map[string]map[string]renderedShape{}
 	for _, pool := range p.Config.Pools {
-		profileName, err := nodeConfigHash(pool)
-		if err != nil {
-			return nil, fmt.Errorf("pool %s: hashing the node configuration: %w", pool.Name, err)
-		}
-		if shapes[profileName] == nil {
-			shapes[profileName] = map[string]renderedShape{}
-		}
-		for _, typeName := range pool.InstanceTypes {
+		cp := capacityPool(pool)
+		for _, typeName := range slices.Sorted(slices.Values(pool.InstanceTypes)) {
 			tmpl, err := p.Config.Template(pool.Name, typeName)
 			if err != nil {
 				return nil, err
 			}
-			rendered, ok := shapes[profileName][typeName]
-			switch {
-			case !ok:
-				shapes[profileName][typeName] = renderedShape{allocatable: tmpl.Allocatable, pool: pool.Name}
-			case !equality.Semantic.DeepEqual(rendered.allocatable, tmpl.Allocatable):
-				// Sharing a profile is only correct if the configurations really
-				// are the same; a field missing from the hash shows up here.
-				return nil, fmt.Errorf("pools %s and %s have the same node configuration hash %s but different allocatable for %s",
-					rendered.pool, pool.Name, profileName, typeName)
-			}
-		}
-		objects.CapacityPools = append(objects.CapacityPools, capacityPool(pool, profileName))
-	}
-	for _, profileName := range slices.Sorted(maps.Keys(shapes)) {
-		profile := &factorizedv1alpha1.ShapeProfile{
-			ObjectMeta: metav1.ObjectMeta{Name: profileName, Labels: map[string]string{managedByLabel: managedByValue}},
-		}
-		for _, typeName := range slices.Sorted(maps.Keys(shapes[profileName])) {
-			profile.Status.Shapes = append(profile.Status.Shapes, factorizedv1alpha1.Shape{
-				InstanceType: typeName,
-				Allocatable:  shapes[profileName][typeName].allocatable,
+			cp.Status.InstanceTypes = append(cp.Status.InstanceTypes, factorizedv1alpha1.PoolInstanceType{
+				Name:        typeName,
+				Allocatable: tmpl.Allocatable,
 			})
 		}
-		objects.ShapeProfiles = append(objects.ShapeProfiles, profile)
+		objects.CapacityPools = append(objects.CapacityPools, cp)
 	}
 	return objects, nil
 }
 
-func capacityPool(pool config.Pool, profileName string) *factorizedv1alpha1.CapacityPool {
+// capacityPool renders a pool's spec. The config lists the pool's instance
+// types by name, which the pool requires through the instance type label.
+func capacityPool(pool config.Pool) *factorizedv1alpha1.CapacityPool {
 	capacityTypes := make([]string, 0, len(pool.CapacityTypes))
-	var modifiers []factorizedv1alpha1.PriceModifier
 	for _, ct := range pool.CapacityTypes {
 		capacityTypes = append(capacityTypes, ct.Name)
-		if ct.PriceMultiplier == 1 {
-			continue
-		}
-		modifiers = append(modifiers, factorizedv1alpha1.PriceModifier{
-			Requirements: []corev1.NodeSelectorRequirement{
-				{Key: sdav1alpha1.LabelCapacityType, Operator: corev1.NodeSelectorOpIn, Values: []string{ct.Name}},
-			},
-			Multiplier: formatDecimal(ct.PriceMultiplier),
-		})
 	}
 	return &factorizedv1alpha1.CapacityPool{
 		ObjectMeta: metav1.ObjectMeta{Name: pool.Name, Labels: map[string]string{managedByLabel: managedByValue}},
 		Spec: factorizedv1alpha1.CapacityPoolSpec{
-			InstanceTypeSelector: []corev1.NodeSelectorRequirement{
-				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: slices.Clone(pool.InstanceTypes)},
-			},
 			Requirements: []corev1.NodeSelectorRequirement{
+				{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: slices.Clone(pool.InstanceTypes)},
 				{Key: corev1.LabelTopologyZone, Operator: corev1.NodeSelectorOpIn, Values: slices.Clone(pool.Zones)},
 				{Key: sdav1alpha1.LabelCapacityType, Operator: corev1.NodeSelectorOpIn, Values: capacityTypes},
 			},
@@ -221,37 +165,12 @@ func capacityPool(pool config.Pool, profileName string) *factorizedv1alpha1.Capa
 				Labels: maps.Clone(pool.Labels),
 				Taints: slices.Clone(pool.Taints),
 			},
-			PriceModifiers: modifiers,
 		},
-		Status: factorizedv1alpha1.CapacityPoolStatus{ShapeProfile: profileName},
 	}
 }
 
-// nodeConfigHash names a pool's ShapeProfile: a fingerprint of the pool's node
-// configuration, so pools with the same configuration share a profile.
-func nodeConfigHash(pool config.Pool) (string, error) {
-	data, err := json.Marshal(pool)
-	if err != nil {
-		return "", err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return "", err
-	}
-	for _, name := range notNodeConfig {
-		delete(fields, name)
-	}
-	// encoding/json sorts map keys, so equal configurations encode equally.
-	canonical, err := json.Marshal(fields)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(canonical)
-	return hex.EncodeToString(sum[:8]), nil
-}
-
-// formatDecimal formats a price or multiplier as the shortest decimal string
-// that parses back to the same float.
+// formatDecimal formats a price as the shortest decimal string that parses
+// back to the same float.
 func formatDecimal(f float64) string {
 	return strconv.FormatFloat(f, 'f', -1, 64)
 }

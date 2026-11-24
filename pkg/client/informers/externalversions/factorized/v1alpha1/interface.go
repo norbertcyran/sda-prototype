@@ -28,8 +28,6 @@ type Interface interface {
 	CapacityPools() TypedCapacityPoolInformer
 	// InstanceTypes returns a InstanceTypeInformer.
 	InstanceTypes() TypedInstanceTypeInformer
-	// ShapeProfiles returns a ShapeProfileInformer.
-	ShapeProfiles() TypedShapeProfileInformer
 }
 
 type version struct {
@@ -51,9 +49,4 @@ func (v *version) CapacityPools() TypedCapacityPoolInformer {
 // InstanceTypes returns a TypedInstanceTypeInformer.
 func (v *version) InstanceTypes() TypedInstanceTypeInformer {
 	return &instanceTypeInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
-}
-
-// ShapeProfiles returns a TypedShapeProfileInformer.
-func (v *version) ShapeProfiles() TypedShapeProfileInformer {
-	return &shapeProfileInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

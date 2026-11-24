@@ -36,10 +36,6 @@ func (c *FakeFactorizedV1alpha1) InstanceTypes() v1alpha1.InstanceTypeInterface 
 	return newFakeInstanceTypes(c)
 }
 
-func (c *FakeFactorizedV1alpha1) ShapeProfiles() v1alpha1.ShapeProfileInterface {
-	return newFakeShapeProfiles(c)
-}
-
 // RESTClient returns a RESTClient that is used to communicate
 // with API server by this client implementation.
 func (c *FakeFactorizedV1alpha1) RESTClient() rest.Interface {

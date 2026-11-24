@@ -39,6 +39,8 @@ type InstanceTypesGetter interface {
 type InstanceTypeInterface interface {
 	Create(ctx context.Context, instanceType *factorizedv1alpha1.InstanceType, opts v1.CreateOptions) (*factorizedv1alpha1.InstanceType, error)
 	Update(ctx context.Context, instanceType *factorizedv1alpha1.InstanceType, opts v1.UpdateOptions) (*factorizedv1alpha1.InstanceType, error)
+	// Add a +genclient:noStatus comment above the type to avoid generating UpdateStatus().
+	UpdateStatus(ctx context.Context, instanceType *factorizedv1alpha1.InstanceType, opts v1.UpdateOptions) (*factorizedv1alpha1.InstanceType, error)
 	Delete(ctx context.Context, name string, opts v1.DeleteOptions) error
 	DeleteCollection(ctx context.Context, opts v1.DeleteOptions, listOpts v1.ListOptions) error
 	Get(ctx context.Context, name string, opts v1.GetOptions) (*factorizedv1alpha1.InstanceType, error)

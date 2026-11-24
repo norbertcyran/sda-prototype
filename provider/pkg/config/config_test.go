@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,8 +101,14 @@ func TestOfferings(t *testing.T) {
 	if len(batch) != 1 || batch[0].Zone != "zone-a" || batch[0].Price != 0.06 {
 		t.Errorf("batch offerings = %+v, want spot in zone-a at exactly 0.06", batch)
 	}
-	if !cfg.Offers("batch", "s-4", "zone-a", "spot") || cfg.Offers("batch", "s-4", "zone-b", "spot") {
-		t.Error("Offers doesn't match the batch pool's zones")
+	// general offers s-4 on-demand in both zones, batch spot in zone-a.
+	want := []Offering{
+		{Zone: "zone-a", CapacityType: "on-demand", Price: 0.2},
+		{Zone: "zone-a", CapacityType: "spot", Price: 0.06},
+		{Zone: "zone-b", CapacityType: "on-demand", Price: 0.2},
+	}
+	if got := cfg.InstanceTypeOfferings("s-4"); !slices.Equal(got, want) {
+		t.Errorf("InstanceTypeOfferings(s-4) = %+v, want %+v", got, want)
 	}
 }
 
@@ -196,6 +203,12 @@ pools: [{name: p, instanceTypes: [s-2], underDeliver: {resources: {memory: "0"}}
 zones: [a]
 instanceTypes: [{name: s-2, cpu: "2", memory: 8Gi, price: 1}]
 pools: [{name: p, instanceTypes: [s-2], underDeliver: {resources: {memory: 1Gi}, nodes: -1}}]`,
+		"capacity type priced differently in two pools": `
+zones: [a]
+instanceTypes: [{name: s-2, cpu: "2", memory: 8Gi, price: 1}]
+pools:
+- {name: p, instanceTypes: [s-2], capacityTypes: [{name: spot, priceMultiplier: 0.3}]}
+- {name: q, instanceTypes: [s-2], capacityTypes: [{name: spot, priceMultiplier: 0.5}]}`,
 	}
 	for name, data := range tests {
 		t.Run(name, func(t *testing.T) {

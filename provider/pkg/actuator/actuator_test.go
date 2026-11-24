@@ -22,6 +22,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -35,15 +37,22 @@ import (
 )
 
 const testConfig = `
-zones: [zone-a]
+zones: [zone-a, zone-b]
 instanceTypes:
+- {name: s-2, cpu: "2", memory: 8Gi, price: 0.10}
 - {name: s-4, cpu: "4", memory: 16Gi, price: 0.20}
 pools:
 - name: general
   instanceTypes: [s-4]
+  zones: [zone-a]
   reserved: {cpu: 100m}
   taints: [{key: dedicated, value: general, effect: NoSchedule}]
   provisioningDelay: 10s
+- name: mixed
+  instanceTypes: [s-2, s-4]
+  capacityTypes:
+  - {name: on-demand, priceMultiplier: 1}
+  - {name: spot, priceMultiplier: 0.3}
 - name: first-short
   instanceTypes: [s-4]
   underDeliver: {resources: {memory: 2Gi}, nodes: 1}
@@ -73,11 +82,25 @@ func newReconciler(t *testing.T, now time.Time, claims ...*sdav1alpha1.NodeClaim
 	return &Reconciler{Client: c, Reader: c, Scheme: scheme, Config: cfg, Now: func() time.Time { return now }}
 }
 
+// newClaim returns a claim for s-4 in a zone, on-demand, as the scheduler
+// creates them.
 func newClaim(name, pool, zone string, created time.Time) *sdav1alpha1.NodeClaim {
 	return &sdav1alpha1.NodeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name), CreationTimestamp: metav1.NewTime(created)},
-		Spec:       sdav1alpha1.NodeClaimSpec{Pool: pool, InstanceType: "s-4", Zone: zone, CapacityType: config.CapacityTypeOnDemand},
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name), CreationTimestamp: metav1.NewTime(created), Generation: 1},
+		Spec: sdav1alpha1.NodeClaimSpec{
+			Pool:      pool,
+			Resources: sdav1alpha1.NodeClaimResources{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourcePods: resource.MustParse("1")}},
+			Requirements: []corev1.NodeSelectorRequirement{
+				in(corev1.LabelInstanceTypeStable, "s-4"),
+				in(corev1.LabelTopologyZone, zone),
+				in(sdav1alpha1.LabelCapacityType, config.CapacityTypeOnDemand),
+			},
+		},
 	}
+}
+
+func in(key string, values ...string) corev1.NodeSelectorRequirement {
+	return corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpIn, Values: values}
 }
 
 func reconcile(t *testing.T, r *Reconciler, name string) (ctrl.Result, *sdav1alpha1.NodeClaim) {
@@ -114,8 +137,25 @@ func TestReconcileCreatesNode(t *testing.T) {
 	r := newReconciler(t, created.Add(time.Minute), newClaim("nc-a", "general", "zone-a", created))
 
 	_, claim := reconcile(t, r, "nc-a")
-	if claim.Status.Phase != sdav1alpha1.NodeClaimProvisioned || claim.Status.NodeName != "nc-a" {
-		t.Fatalf("status = %+v, want Provisioned on node nc-a", claim.Status)
+	wantStatus := sdav1alpha1.NodeClaimStatus{
+		Phase:              sdav1alpha1.NodeClaimLaunched,
+		ObservedGeneration: 1,
+		NodeName:           "nc-a",
+		ProviderID:         "kwok://nc-a",
+		Allocatable: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("3900m"),
+			corev1.ResourceMemory: resource.MustParse("16Gi"),
+			corev1.ResourcePods:   resource.MustParse("110"),
+		},
+		Resolved: &sdav1alpha1.ResolvedOffering{InstanceType: "s-4", Zone: "zone-a", CapacityType: config.CapacityTypeOnDemand},
+	}
+	gotStatus := claim.Status.DeepCopy()
+	gotStatus.Conditions = nil
+	if !equality.Semantic.DeepEqual(*gotStatus, wantStatus) {
+		t.Fatalf("status = %+v\nwant %+v", *gotStatus, wantStatus)
+	}
+	if !meta.IsStatusConditionTrue(claim.Status.Conditions, sdav1alpha1.ConditionLaunched) {
+		t.Errorf("conditions = %v, want Launched", claim.Status.Conditions)
 	}
 	node := &corev1.Node{}
 	if err := r.Client.Get(context.Background(), types.NamespacedName{Name: "nc-a"}, node); err != nil {
@@ -149,15 +189,129 @@ func TestReconcileCreatesNode(t *testing.T) {
 
 func TestReconcileFailsUnofferedClaims(t *testing.T) {
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	tooBig := newClaim("too-big", "general", "zone-a", created)
+	tooBig.Spec.Resources.Requests[corev1.ResourceCPU] = resource.MustParse("4")
+	badOperator := newClaim("bad-operator", "general", "zone-a", created)
+	badOperator.Spec.Requirements[0].Operator = "Near"
+	wrongType := newClaim("wrong-type", "general", "zone-a", created)
+	wrongType.Spec.Requirements[0] = in(corev1.LabelInstanceTypeStable, "s-2")
 	r := newReconciler(t, created.Add(time.Minute),
 		newClaim("unknown-pool", "nope", "zone-a", created),
-		newClaim("unknown-zone", "general", "zone-z", created))
+		newClaim("unknown-zone", "general", "zone-z", created),
+		wrongType, tooBig, badOperator)
 
-	for _, name := range []string{"unknown-pool", "unknown-zone"} {
+	for name, wantReason := range map[string]string{
+		"unknown-pool": reasonUnknownPool,
+		"unknown-zone": reasonNoOffering,
+		// general has s-2's in its config's catalog, but not in its pool.
+		"wrong-type":   reasonNoOffering,
+		"too-big":      reasonTooSmall,
+		"bad-operator": reasonInvalidRequirements,
+	} {
 		_, claim := reconcile(t, r, name)
-		if claim.Status.Phase != sdav1alpha1.NodeClaimFailed || claim.Status.Message == "" {
-			t.Errorf("%s: status = %+v, want Failed with a message", name, claim.Status)
+		condition := meta.FindStatusCondition(claim.Status.Conditions, sdav1alpha1.ConditionLaunched)
+		if claim.Status.Phase != sdav1alpha1.NodeClaimFailed || condition == nil || condition.Status != metav1.ConditionFalse ||
+			condition.Reason != wantReason || condition.Message == "" {
+			t.Errorf("%s: status = %+v, want Failed with reason %s and a message", name, claim.Status, wantReason)
 		}
+		if err := r.Client.Get(context.Background(), types.NamespacedName{Name: name}, &corev1.Node{}); err == nil {
+			t.Errorf("%s: a node was created for a failed claim", name)
+		}
+	}
+}
+
+func TestReconcileResolvesOpenRequirements(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	claimFor := func(name, cpu string, requirements ...corev1.NodeSelectorRequirement) *sdav1alpha1.NodeClaim {
+		claim := newClaim(name, "mixed", "", created)
+		claim.Spec.Resources.Requests[corev1.ResourceCPU] = resource.MustParse(cpu)
+		claim.Spec.Requirements = requirements
+		return claim
+	}
+	tests := []struct {
+		claim *sdav1alpha1.NodeClaim
+		want  sdav1alpha1.ResolvedOffering
+	}{
+		{
+			// Cheapest first, then by zone.
+			claim: claimFor("any", "1", in(corev1.LabelInstanceTypeStable, "s-2", "s-4")),
+			want:  sdav1alpha1.ResolvedOffering{InstanceType: "s-2", Zone: "zone-a", CapacityType: "spot"},
+		},
+		{
+			// s-2's 1900m allocatable is too small.
+			claim: claimFor("big", "3", in(corev1.LabelInstanceTypeStable, "s-2", "s-4")),
+			want:  sdav1alpha1.ResolvedOffering{InstanceType: "s-4", Zone: "zone-a", CapacityType: "spot"},
+		},
+		{
+			claim: claimFor("on-demand-in-b", "1",
+				in(corev1.LabelTopologyZone, "zone-b"),
+				corev1.NodeSelectorRequirement{Key: sdav1alpha1.LabelCapacityType, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"spot"}}),
+			want: sdav1alpha1.ResolvedOffering{InstanceType: "s-2", Zone: "zone-b", CapacityType: config.CapacityTypeOnDemand},
+		},
+	}
+	var claims []*sdav1alpha1.NodeClaim
+	for _, tc := range tests {
+		claims = append(claims, tc.claim)
+	}
+	r := newReconciler(t, created.Add(time.Minute), claims...)
+	for _, tc := range tests {
+		_, claim := reconcile(t, r, tc.claim.Name)
+		if claim.Status.Resolved == nil || *claim.Status.Resolved != tc.want {
+			t.Errorf("%s: resolved %+v, want %+v (status %+v)", tc.claim.Name, claim.Status.Resolved, tc.want, claim.Status)
+			continue
+		}
+		node := &corev1.Node{}
+		if err := r.Client.Get(context.Background(), types.NamespacedName{Name: tc.claim.Name}, node); err != nil {
+			t.Fatal(err)
+		}
+		if node.Labels[corev1.LabelInstanceTypeStable] != tc.want.InstanceType || node.Labels[corev1.LabelTopologyZone] != tc.want.Zone ||
+			node.Labels[sdav1alpha1.LabelCapacityType] != tc.want.CapacityType {
+			t.Errorf("%s: node labels %v, want the resolved offering %+v", tc.claim.Name, node.Labels, tc.want)
+		}
+	}
+}
+
+func TestReconcileMarksReady(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	claim := newClaim("nc-a", "general", "zone-a", created)
+	r := newReconciler(t, created.Add(time.Minute), claim)
+	if _, got := reconcile(t, r, "nc-a"); got.Status.Phase != sdav1alpha1.NodeClaimLaunched {
+		t.Fatalf("phase = %q, want Launched", got.Status.Phase)
+	}
+	ctx := context.Background()
+	node := &corev1.Node{}
+	if err := r.Client.Get(ctx, types.NamespacedName{Name: "nc-a"}, node); err != nil {
+		t.Fatal(err)
+	}
+
+	// Not ready yet.
+	if _, got := reconcile(t, r, "nc-a"); got.Status.Phase != sdav1alpha1.NodeClaimLaunched {
+		t.Fatalf("phase = %q before the node is ready, want Launched", got.Status.Phase)
+	}
+	// Ready, but missing a requested resource, like a GPU before its device
+	// plugin runs. The claim asks for it only now, so that it launched.
+	node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+	if err := r.Client.Status().Update(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	got := &sdav1alpha1.NodeClaim{}
+	if err := r.Client.Get(ctx, types.NamespacedName{Name: "nc-a"}, got); err != nil {
+		t.Fatal(err)
+	}
+	got.Spec.Resources.Requests["example.com/gpu"] = resource.MustParse("1")
+	if err := r.Client.Update(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if _, got := reconcile(t, r, "nc-a"); got.Status.Phase != sdav1alpha1.NodeClaimLaunched {
+		t.Fatalf("phase = %q while the node lacks a requested resource, want Launched", got.Status.Phase)
+	}
+	node.Status.Allocatable["example.com/gpu"] = resource.MustParse("1")
+	if err := r.Client.Status().Update(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	_, got = reconcile(t, r, "nc-a")
+	if got.Status.Phase != sdav1alpha1.NodeClaimReady || !meta.IsStatusConditionTrue(got.Status.Conditions, sdav1alpha1.ConditionReady) {
+		t.Errorf("status = %+v, want Ready", got.Status)
 	}
 }
 

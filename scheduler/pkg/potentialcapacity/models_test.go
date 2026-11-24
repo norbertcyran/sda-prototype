@@ -33,8 +33,8 @@ import (
 
 // TestModelsAreEquivalent checks that both capacity models describe the same
 // potential nodes: for the demo config, the objects each publisher renders,
-// read by the matching source, must give identical candidates. Scenarios then
-// behave the same whichever model runs.
+// read by the matching source, must give identical catalogs and candidates.
+// Scenarios then behave the same whichever model runs.
 func TestModelsAreEquivalent(t *testing.T) {
 	_, file, _, _ := runtime.Caller(0)
 	cfg, err := config.Load(filepath.Join(filepath.Dir(file), "..", "..", "..", "provider", "config", "demo.yaml"))
@@ -55,11 +55,23 @@ func TestModelsAreEquivalent(t *testing.T) {
 	factorized := &factorizedSource{
 		instanceTypes: factorizedlisters.NewInstanceTypeLister(indexerWith(t, factorizedObjects.InstanceTypes)),
 		pools:         factorizedlisters.NewCapacityPoolLister(indexerWith(t, factorizedObjects.CapacityPools)),
-		profiles:      factorizedlisters.NewShapeProfileLister(indexerWith(t, factorizedObjects.ShapeProfiles)),
 	}
 
-	want := candidatesByName(t, expanded)
-	got := candidatesByName(t, factorized)
+	expandedCatalog, err := expanded.Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	factorizedCatalog, err := factorized.Catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both models fold into the same four lists, not only the same
+	// candidates: that's what lets the index serve either.
+	if !equality.Semantic.DeepEqual(factorizedCatalog, expandedCatalog) {
+		t.Errorf("catalogs differ:\nfactorized %+v\nexpanded   %+v", factorizedCatalog, expandedCatalog)
+	}
+	want := candidatesByName(t, expandedCatalog)
+	got := candidatesByName(t, factorizedCatalog)
 	if len(want) == 0 {
 		t.Fatal("the expanded model has no candidates; the comparison would be vacuous")
 	}
@@ -73,9 +85,8 @@ func TestModelsAreEquivalent(t *testing.T) {
 			t.Errorf("%s differs:\nfactorized %+v\nexpanded   %+v", name, g, want[name])
 		}
 		c := want[name]
-		lookedUp, err := factorized.Lookup(c.Pool, c.InstanceType, c.Zone, c.CapacityType)
-		if err != nil || !equality.Semantic.DeepEqual(lookedUp, c) {
-			t.Errorf("%s: factorized Lookup = %+v, %v; want the expanded candidate", name, lookedUp, err)
+		if lookedUp := factorizedCatalog.Lookup(c.Pool, c.InstanceType, c.Zone, c.CapacityType); !equality.Semantic.DeepEqual(lookedUp, c) {
+			t.Errorf("%s: factorized Lookup = %+v; want the expanded candidate", name, lookedUp)
 		}
 	}
 	for name := range got {
@@ -83,18 +94,14 @@ func TestModelsAreEquivalent(t *testing.T) {
 			t.Errorf("%s: only in the factorized model", name)
 		}
 	}
-	t.Logf("%d candidates; objects: expanded %d InstanceTypes, factorized %d InstanceTypes + %d CapacityPools + %d ShapeProfiles",
-		len(want), len(expandedObjects), len(factorizedObjects.InstanceTypes), len(factorizedObjects.CapacityPools), len(factorizedObjects.ShapeProfiles))
+	t.Logf("%d candidates; objects: expanded %d InstanceTypes, factorized %d InstanceTypes + %d CapacityPools",
+		len(want), len(expandedObjects), len(factorizedObjects.InstanceTypes), len(factorizedObjects.CapacityPools))
 }
 
-func candidatesByName(t *testing.T, source CandidateSource) map[string]*Candidate {
+func candidatesByName(t *testing.T, catalog *Catalog) map[string]*Candidate {
 	t.Helper()
-	candidates, err := source.Candidates()
-	if err != nil {
-		t.Fatal(err)
-	}
 	byName := map[string]*Candidate{}
-	for _, c := range candidates {
+	for _, c := range catalog.Candidates() {
 		if _, dup := byName[c.String()]; dup {
 			t.Fatalf("candidate %s listed twice", c)
 		}

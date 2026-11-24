@@ -23,9 +23,6 @@ spec:
     - jsonPath: .spec.capacity.memory
       name: Memory
       type: string
-    - jsonPath: .spec.basePrice
-      name: Price
-      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -34,9 +31,10 @@ spec:
       openAPIV3Schema:
         description: |-
           InstanceType is one entry of the hardware catalog: a provider instance type
-          with its raw capacity, hardware labels and list price. None of that depends
-          on a pool, so all pools share one object per instance type. The name is the
-          instance type name.
+          with its raw capacity, hardware labels and the places (zone, capacity type)
+          it exists in, each with a cost weight. None of that depends on a pool, so
+          all pools share one object per instance type. The name is the instance type
+          name.
         properties:
           apiVersion:
             description: |-
@@ -59,13 +57,6 @@ spec:
             description: InstanceTypeSpec holds the facts that depend only on the
               hardware.
             properties:
-              basePrice:
-                description: |-
-                  BasePrice is the on-demand hourly price as a decimal string. Pools adjust
-                  it with price modifiers. Units are arbitrary but must be the same across
-                  the catalog.
-                pattern: ^[0-9]+(\.[0-9]+)?$
-                type: string
               capacity:
                 additionalProperties:
                   anyOf:
@@ -75,7 +66,8 @@ spec:
                   x-kubernetes-int-or-string: true
                 description: |-
                   Capacity is the raw capacity of a node of this type. What a pool's node
-                  configuration reserves is subtracted in the pool's ShapeProfile.
+                  configuration reserves is subtracted in the pool's
+                  status.instanceTypes.
                 type: object
               labels:
                 additionalProperties:
@@ -83,15 +75,147 @@ spec:
                 description: |-
                   Labels are the labels every node of this type carries in any pool, e.g.
                   node.kubernetes.io/instance-type, kubernetes.io/arch and kubernetes.io/os.
-                  Pools select catalog entries by them.
+                  Pools select instance types by them.
                 type: object
+              offerings:
+                description: |-
+                  Offerings are the zones and capacity types this type exists in, each
+                  with its cost weight. Pools narrow them down with their requirements.
+                items:
+                  description: |-
+                    Offering is one orderable combination of zone and capacity type, with its
+                    cost weight.
+                  properties:
+                    capacityType:
+                      description: |-
+                        CapacityType is the capacity type, e.g. on-demand or spot, matching
+                        sda.x-k8s.io/capacity-type.
+                      minLength: 1
+                      type: string
+                    weight:
+                      description: |-
+                        Weight is the cost of a node of this type here, as a decimal string;
+                        lower is cheaper. Units are arbitrary but must be the same across the
+                        catalog.
+                      pattern: ^[0-9]+(\.[0-9]+)?$
+                      type: string
+                    zone:
+                      description: Zone is the zone, matching topology.kubernetes.io/zone.
+                      minLength: 1
+                      type: string
+                  required:
+                  - capacityType
+                  - weight
+                  - zone
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - zone
+                - capacityType
+                x-kubernetes-list-type: map
             required:
-            - basePrice
             - capacity
+            type: object
+          status:
+            description: InstanceTypeStatus is written by the provider.
+            properties:
+              conditions:
+                description: Conditions are for humans; the scheduler doesn't read
+                  them.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              unavailable:
+                description: |-
+                  Unavailable lists offerings that failed to launch for every pool, e.g.
+                  for lack of stock, until the given time.
+                items:
+                  description: |-
+                    UnavailableOffering marks one offering of an instance type as unavailable
+                    until a given time.
+                  properties:
+                    capacityType:
+                      minLength: 1
+                      type: string
+                    message:
+                      type: string
+                    reason:
+                      description: Reason is a CamelCase reason, e.g. Stockout.
+                      type: string
+                    until:
+                      description: Until is when the offering may be tried again.
+                      format: date-time
+                      type: string
+                    zone:
+                      minLength: 1
+                      type: string
+                  required:
+                  - capacityType
+                  - until
+                  - zone
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         required:
         - spec
         type: object
     served: true
     storage: true
-    subresources: {}
+    subresources:
+      status: {}

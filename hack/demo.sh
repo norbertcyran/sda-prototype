@@ -64,8 +64,24 @@ claim_count() {
   kubectl get nodeclaims -o name | wc -l | tr -d ' '
 }
 
+# claim_field NAME PATH prints a field of a NodeClaim, e.g. spec.pool or
+# status.resolved.zone.
 claim_field() {
-  kubectl get nodeclaim "$1" -o jsonpath="{.spec.$2}"
+  kubectl get nodeclaim "$1" -o jsonpath="{.$2}"
+}
+
+# claim_type NAME prints the instance types a NodeClaim's requirements allow.
+# The scheduler pins one.
+claim_type() {
+  kubectl get nodeclaim "$1" -o jsonpath='{.spec.requirements[?(@.key=="node.kubernetes.io/instance-type")].values[*]}'
+}
+
+# wait_claim_phase NAME PHASE waits until a NodeClaim reaches a phase.
+wait_claim_phase() {
+  if ! kubectl wait --for=jsonpath='{.status.phase}'="$2" "nodeclaim/$1" --timeout="${TIMEOUT}" >/dev/null; then
+    kubectl get nodeclaim "$1" -o yaml >&2
+    die "NodeClaim $1 isn't $2"
+  fi
 }
 
 # claims_by_age prints the NodeClaim names, oldest first.
@@ -89,14 +105,42 @@ advertised_allocatable() {
       kubectl get instancetypes.expanded.sda.x-k8s.io "${pool}.${type}" -o jsonpath="{.spec.allocatable${resource}}"
       ;;
     factorized)
-      local profile
-      profile="$(kubectl get capacitypools.factorized.sda.x-k8s.io "${pool}" -o jsonpath='{.status.shapeProfile}')"
-      [[ -n "${profile}" ]] || die "CapacityPool ${pool} doesn't reference a ShapeProfile"
-      kubectl get shapeprofiles.factorized.sda.x-k8s.io "${profile}" \
-        -o jsonpath="{.status.shapes[?(@.instanceType==\"${type}\")].allocatable${resource}}"
+      kubectl get capacitypools.factorized.sda.x-k8s.io "${pool}" \
+        -o jsonpath="{.status.instanceTypes[?(@.name==\"${type}\")].allocatable${resource}}"
       ;;
     *) die "advertised_allocatable doesn't know capacity model ${CAPACITY_MODEL}" ;;
   esac
+}
+
+# millicores QUANTITY converts a CPU quantity, as the API server prints it, to
+# millicores.
+millicores() {
+  awk -v q="$1" 'BEGIN { if (q ~ /m$/) { sub(/m$/, "", q); print q + 0 } else { print q * 1000 } }'
+}
+
+# node_pod_requests NODE prints the number of pods bound to a node and the sum
+# of their containers' CPU requests in millicores.
+node_pod_requests() {
+  kubectl get pods -A --field-selector "spec.nodeName=$1" \
+    -o jsonpath='{range .items[*]}{"pod"}{range .spec.containers[*]}{" "}{.resources.requests.cpu}{end}{"\n"}{end}' |
+    awk '{ pods++; for (i = 2; i <= NF; i++) { q = $i; if (q ~ /m$/) { sub(/m$/, "", q); m += q } else { m += q * 1000 } } }
+      END { printf "%d %d\n", pods, m }'
+}
+
+# expect_requests_match_node_pods NODE checks that a node's claim requests
+# what the pods on the node request: the pod it was ordered for and the
+# DaemonSet pods, including the cluster's own (kindnet and kube-proxy on kind).
+# DaemonSet pods can land after the pod, so it waits for them.
+expect_requests_match_node_pods() {
+  local node="$1" want_pods want_cpu got deadline=$((SECONDS + 60))
+  want_pods="$(claim_field "${node}" spec.resources.requests.pods)"
+  want_cpu="$(millicores "$(claim_field "${node}" spec.resources.requests.cpu)")"
+  got="$(node_pod_requests "${node}")"
+  while ((${got%% *} < want_pods && SECONDS < deadline)); do
+    sleep 1
+    got="$(node_pod_requests "${node}")"
+  done
+  expect "pods and CPU millicores on ${node}, as its claim requests" "${got}" "${want_pods} ${want_cpu}"
 }
 
 # bytes QUANTITY converts a memory quantity, as the API server prints it, to
@@ -143,8 +187,13 @@ s1() {
   node="$(node_of s1)"
   expect "NodeClaims" "$(claim_count)" 1
   expect "NodeClaim named like the node" "$(kubectl get nodeclaim "${node}" -o jsonpath='{.metadata.name}')" "${node}"
-  expect "pool" "$(claim_field "${node}" pool)" general
-  expect "instance type for a 3 CPU pod (2/4/8 CPU types)" "$(claim_field "${node}" instanceType)" s-4
+  expect "pool" "$(claim_field "${node}" spec.pool)" general
+  expect "instance type for a 3 CPU pod (2/4/8 CPU types)" "$(claim_type "${node}")" s-4
+  expect_requests_match_node_pods "${node}"
+  wait_claim_phase "${node}" Ready
+  expect "resolved offering" "$(claim_field "${node}" status.resolved)" '{"capacityType":"on-demand","instanceType":"s-4","zone":"zone-a"}'
+  expect "observed generation" "$(claim_field "${node}" status.observedGeneration)" 1
+  expect "claim allocatable, as advertised for general/s-4" "$(claim_field "${node}" status.allocatable)" "$(advertised_allocatable general s-4)"
 }
 
 # S3: a pod that fits an existing node goes there and no claim is created.
@@ -172,7 +221,7 @@ s4() {
   expect "NodeClaims" "$(claim_count)" 1
   expect "node of s4-2" "$(node_of s4-2)" "${node}"
   expect "node of s4-3" "$(node_of s4-3)" "${node}"
-  expect "instance type" "$(claim_field "${node}" instanceType)" s-2
+  expect "instance type" "$(claim_type "${node}")" s-2
 }
 
 # S7: DaemonSet pods count on potential nodes. With a 1 CPU DaemonSet, a 3 CPU
@@ -212,7 +261,7 @@ EOF
   wait_running s7
   local node ds_pod="" deadline=$((SECONDS + 60))
   node="$(node_of s7)"
-  expect "instance type" "$(claim_field "${node}" instanceType)" s-8
+  expect "instance type" "$(claim_type "${node}")" s-8
   until [[ -n "${ds_pod}" ]]; do
     ((SECONDS < deadline)) || die "no DaemonSet pod on ${node}"
     sleep 1
@@ -220,6 +269,7 @@ EOF
   done
   wait_running "${ds_pod}"
   log "OK: DaemonSet pod ${ds_pod} runs next to s7 on ${node}"
+  expect_requests_match_node_pods "${node}"
 }
 
 # S5: allocatable depends on the pool's node configuration, not only on the
@@ -237,10 +287,11 @@ s5() {
   for spec in "s5-a cfg-a s-4 512Mi" "s5-b cfg-b s-8 4Gi"; do
     read -r name pool type reserved <<<"${spec}"
     node="$(node_of "${name}")"
-    expect "pool of ${name}'s claim" "$(claim_field "${node}" pool)" "${pool}"
-    expect "instance type for a 13Gi pod in ${pool} (${reserved} reserved)" "$(claim_field "${node}" instanceType)" "${type}"
+    expect "pool of ${name}'s claim" "$(claim_field "${node}" spec.pool)" "${pool}"
+    expect "instance type for a 13Gi pod in ${pool} (${reserved} reserved)" "$(claim_type "${node}")" "${type}"
     advertised="$(advertised_allocatable "${pool}" "${type}")"
     expect "allocatable of ${node}, as advertised for ${pool}/${type}" "$(node_allocatable "${node}")" "${advertised}"
+    expect "allocatable of ${node}'s claim, as advertised for ${pool}/${type}" "$(claim_field "${node}" status.allocatable)" "${advertised}"
   done
 }
 
@@ -248,7 +299,8 @@ s5() {
 # advertises the same s-4 as general, but its first node gets 2Gi less memory,
 # so a 14Gi pod that fits the advertised allocatable doesn't fit the node. Once
 # the node is ready, the scheduler orders another s-4, which gets the full
-# allocatable, and the pod runs there. The first node stays, unused.
+# allocatable, and the pod runs there. The first node stays, unused, and its
+# claim never turns Ready: the node doesn't cover the claim's requests.
 s6() {
   log "S6: the provider under-delivers allocatable"
   reset
@@ -258,8 +310,10 @@ s6() {
   local first second advertised delivered
   read -r first second <<<"$(claims_by_age)"
   expect "node of s6" "$(node_of s6)" "${second}"
-  expect "instance type of the first claim" "$(claim_field "${first}" instanceType)" s-4
-  expect "instance type of the second claim, ordered with the same advertised allocatable" "$(claim_field "${second}" instanceType)" s-4
+  expect "instance type of the first claim" "$(claim_type "${first}")" s-4
+  expect "instance type of the second claim, ordered with the same advertised allocatable" "$(claim_type "${second}")" s-4
+  wait_claim_phase "${second}" Ready
+  expect "phase of the first claim, whose node is too small for its requests" "$(claim_field "${first}" status.phase)" Launched
   advertised="$(advertised_allocatable underdeliver s-4 memory)"
   delivered="$(node_allocatable "${first}" memory)"
   local advertised_bytes delivered_bytes

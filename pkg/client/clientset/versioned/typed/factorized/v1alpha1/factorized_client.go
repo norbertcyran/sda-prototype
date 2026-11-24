@@ -30,7 +30,6 @@ type FactorizedV1alpha1Interface interface {
 	RESTClient() rest.Interface
 	CapacityPoolsGetter
 	InstanceTypesGetter
-	ShapeProfilesGetter
 }
 
 // FactorizedV1alpha1Client is used to interact with features provided by the factorized.sda.x-k8s.io group.
@@ -44,10 +43,6 @@ func (c *FactorizedV1alpha1Client) CapacityPools() CapacityPoolInterface {
 
 func (c *FactorizedV1alpha1Client) InstanceTypes() InstanceTypeInterface {
 	return newInstanceTypes(c)
-}
-
-func (c *FactorizedV1alpha1Client) ShapeProfiles() ShapeProfileInterface {
-	return newShapeProfiles(c)
 }
 
 // NewForConfig creates a new FactorizedV1alpha1Client for the given config.

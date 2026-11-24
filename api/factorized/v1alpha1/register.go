@@ -47,8 +47,6 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&InstanceTypeList{},
 		&CapacityPool{},
 		&CapacityPoolList{},
-		&ShapeProfile{},
-		&ShapeProfileList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

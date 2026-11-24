@@ -39,7 +39,9 @@ spec:
           InstanceType describes the nodes one pool can produce with one instance
           type, fully rendered for that pool's node configuration. The same hardware
           in two pools is two objects, because the node configuration (and therefore
-          allocatable) can differ per pool.
+          allocatable) can differ per pool. The instance type's own labels and the
+          pool template's labels and taints are kept apart, so the scheduler can
+          tell what depends on the hardware from what depends on the pool.
         properties:
           apiVersion:
             description: |-
@@ -91,26 +93,29 @@ spec:
                 additionalProperties:
                   type: string
                 description: |-
-                  Labels are the labels every node of this entry carries, except the
-                  offering dimensions (zone, capacity type) and the hostname.
+                  Labels are the labels every node of this instance type carries in any
+                  pool, e.g. node.kubernetes.io/instance-type and kubernetes.io/arch.
                 type: object
               offerings:
                 description: |-
                   Offerings are the zone and capacity type combinations this entry can be
-                  provisioned in.
+                  provisioned in, each with its cost weight.
                 items:
-                  description: Offering is one orderable combination of zone and capacity
-                    type.
+                  description: |-
+                    Offering is one orderable combination of zone and capacity type, with its
+                    cost weight.
                   properties:
                     capacityType:
-                      description: CapacityType is the capacity type, e.g. on-demand
-                        or spot.
+                      description: |-
+                        CapacityType is the capacity type, e.g. on-demand or spot, matching
+                        sda.x-k8s.io/capacity-type.
                       minLength: 1
                       type: string
-                    price:
+                    weight:
                       description: |-
-                        Price is the hourly price as a decimal string. Units are arbitrary but must
-                        be the same across all offerings.
+                        Weight is the cost of a node of this entry here, as a decimal string;
+                        lower is cheaper. Units are arbitrary but must be the same across all
+                        offerings.
                       pattern: ^[0-9]+(\.[0-9]+)?$
                       type: string
                     zone:
@@ -119,46 +124,60 @@ spec:
                       type: string
                   required:
                   - capacityType
-                  - price
+                  - weight
                   - zone
                   type: object
                 minItems: 1
                 type: array
-                x-kubernetes-list-type: atomic
+                x-kubernetes-list-map-keys:
+                - zone
+                - capacityType
+                x-kubernetes-list-type: map
               pool:
                 description: Pool is the capacity pool this entry belongs to.
                 minLength: 1
                 type: string
-              taints:
-                description: Taints are the taints every node of this entry carries.
-                items:
-                  description: |-
-                    The node this Taint is attached to has the "effect" on
-                    any pod that does not tolerate the Taint.
-                  properties:
-                    effect:
+              template:
+                description: |-
+                  Template holds what every node of the pool carries, whatever its
+                  instance type, zone and capacity type.
+                properties:
+                  labels:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  taints:
+                    items:
                       description: |-
-                        Required. The effect of the taint on pods
-                        that do not tolerate the taint.
-                        Valid effects are NoSchedule, PreferNoSchedule and NoExecute.
-                      type: string
-                    key:
-                      description: Required. The taint key to be applied to a node.
-                      type: string
-                    timeAdded:
-                      description: TimeAdded represents the time at which the taint
-                        was added.
-                      format: date-time
-                      type: string
-                    value:
-                      description: The taint value corresponding to the taint key.
-                      type: string
-                  required:
-                  - effect
-                  - key
-                  type: object
-                type: array
-                x-kubernetes-list-type: atomic
+                        The node this Taint is attached to has the "effect" on
+                        any pod that does not tolerate the Taint.
+                      properties:
+                        effect:
+                          description: |-
+                            Required. The effect of the taint on pods
+                            that do not tolerate the taint.
+                            Valid effects are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: Required. The taint key to be applied to a
+                            node.
+                          type: string
+                        timeAdded:
+                          description: TimeAdded represents the time at which the
+                            taint was added.
+                          format: date-time
+                          type: string
+                        value:
+                          description: The taint value corresponding to the taint
+                            key.
+                          type: string
+                      required:
+                      - effect
+                      - key
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
             required:
             - allocatable
             - capacity
@@ -166,9 +185,44 @@ spec:
             - offerings
             - pool
             type: object
+          status:
+            description: InstanceTypeStatus is written by the provider.
+            properties:
+              unavailable:
+                description: |-
+                  Unavailable lists offerings of this entry that failed to launch, until
+                  the given time.
+                items:
+                  description: UnavailableOffering marks one offering as unavailable
+                    until a given time.
+                  properties:
+                    capacityType:
+                      minLength: 1
+                      type: string
+                    message:
+                      type: string
+                    reason:
+                      description: Reason is a CamelCase reason, e.g. Stockout.
+                      type: string
+                    until:
+                      description: Until is when the offering may be tried again.
+                      format: date-time
+                      type: string
+                    zone:
+                      minLength: 1
+                      type: string
+                  required:
+                  - capacityType
+                  - until
+                  - zone
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+            type: object
         required:
         - spec
         type: object
     served: true
     storage: true
-    subresources: {}
+    subresources:
+      status: {}

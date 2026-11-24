@@ -22,16 +22,16 @@ import (
 )
 
 // CapacityPool describes a space of nodes the provider can create: which
-// catalog entries can back them, which values the open dimensions can take,
-// what every node carries, and how prices are adjusted. The name is the pool
-// name used in NodeClaims and in the sda.x-k8s.io/pool label.
+// catalog instance types and which offerings can back them, what every node
+// carries, and, in its status, the allocatable of each instance type under
+// the pool's node configuration. The name is the pool name used in
+// NodeClaims and in the sda.x-k8s.io/pool label.
 //
 // +genclient
 // +genclient:nonNamespaced
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=fcp
 // +kubebuilder:subresource:status
-// +kubebuilder:printcolumn:name="ShapeProfile",type=string,JSONPath=`.status.shapeProfile`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type CapacityPool struct {
 	metav1.TypeMeta   `json:",inline"`
@@ -43,37 +43,26 @@ type CapacityPool struct {
 	Status CapacityPoolStatus `json:"status,omitempty"`
 }
 
-// CapacityPoolSpec holds the facts that depend on the pool. Ranges are stored,
-// not enumerated: the scheduler expands them into candidates.
+// CapacityPoolSpec is the pool's policy.
 type CapacityPoolSpec struct {
-	// InstanceTypeSelector selects the catalog InstanceTypes that can back
-	// nodes of this pool, by their labels. All requirements must match; an
-	// empty selector selects the whole catalog.
+	// Requirements restrict what the pool may launch. Requirements on
+	// topology.kubernetes.io/zone and sda.x-k8s.io/capacity-type select
+	// offerings of the instance types; requirements on any other key select
+	// instance types by their labels (spec.labels, plus
+	// node.kubernetes.io/instance-type set to the name). All must hold; none
+	// allow everything. Both the scheduler and the provider enforce them.
 	// +optional
 	// +listType=atomic
-	InstanceTypeSelector []corev1.NodeSelectorRequirement `json:"instanceTypeSelector,omitempty"`
-
-	// Requirements list the values the open dimensions can take. Every node of
-	// the pool gets exactly one value of each, which the scheduler pins in the
-	// NodeClaim. Both topology.kubernetes.io/zone and sda.x-k8s.io/capacity-type
-	// must be listed, with operator In; other keys aren't supported yet.
-	// +listType=atomic
-	Requirements []corev1.NodeSelectorRequirement `json:"requirements"`
+	Requirements []corev1.NodeSelectorRequirement `json:"requirements,omitempty"`
 
 	// Template holds what every node of the pool carries, whatever its
 	// instance type, zone and capacity type.
 	// +optional
 	Template NodeTemplate `json:"template,omitempty"`
-
-	// PriceModifiers adjust catalog prices for this pool. The effective price
-	// of a node is the catalog base price times the multipliers of all
-	// modifiers whose requirements match the node's labels.
-	// +optional
-	// +listType=atomic
-	PriceModifiers []PriceModifier `json:"priceModifiers,omitempty"`
 }
 
-// NodeTemplate holds the labels and taints of every node of a pool.
+// NodeTemplate holds the static labels and steady-state taints of every node
+// of a pool.
 type NodeTemplate struct {
 	// Labels are added to the catalog labels of the instance type.
 	// +optional
@@ -85,29 +74,55 @@ type NodeTemplate struct {
 	Taints []corev1.Taint `json:"taints,omitempty"`
 }
 
-// PriceModifier multiplies the price of the nodes it selects, e.g. a spot
-// discount. A rule replaces rewriting the price of every offering it covers.
-type PriceModifier struct {
-	// Requirements select the nodes the modifier applies to, by their labels:
-	// catalog labels, pool labels, zone and capacity type. All requirements
-	// must match; no requirements match every node of the pool.
+// CapacityPoolStatus is written by the provider.
+type CapacityPoolStatus struct {
+	// InstanceTypes lists every instance type the pool can launch now, with
+	// the allocatable its nodes are guaranteed to have: the minimum over the
+	// node templates a launch could use. An instance type the requirements
+	// allow but that isn't listed here isn't offered yet, so widening the
+	// requirements takes effect once this list catches up.
+	// +optional
+	// +listType=atomic
+	InstanceTypes []PoolInstanceType `json:"instanceTypes,omitempty"`
+
+	// Unavailable lists pool-scoped outages, e.g. an exhausted subnet: what
+	// the requirements select can't be launched until the given time.
+	// +optional
+	// +listType=atomic
+	Unavailable []PoolUnavailable `json:"unavailable,omitempty"`
+
+	// Conditions are for humans; the scheduler doesn't read them.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// PoolInstanceType is the allocatable of one instance type in a pool.
+type PoolInstanceType struct {
+	// Name is the name of the catalog InstanceType.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Allocatable is a lower bound: every node the pool creates with this
+	// instance type has at least this much.
+	Allocatable corev1.ResourceList `json:"allocatable"`
+}
+
+// PoolUnavailable marks part of a pool as unavailable until a given time.
+type PoolUnavailable struct {
+	// Requirements select the affected nodes by their labels: instance type
+	// labels, zone and capacity type. None select the whole pool.
 	// +optional
 	// +listType=atomic
 	Requirements []corev1.NodeSelectorRequirement `json:"requirements,omitempty"`
-
-	// Multiplier is a decimal string, e.g. "0.3" for a 70% discount.
-	// +kubebuilder:validation:Pattern=`^[0-9]+(\.[0-9]+)?$`
-	Multiplier string `json:"multiplier"`
-}
-
-// CapacityPoolStatus is written by the provider.
-type CapacityPoolStatus struct {
-	// ShapeProfile names the ShapeProfile with the allocatable of this pool's
-	// instance types under its current node configuration. Pools with the same
-	// configuration share a profile. The scheduler ignores the pool until the
-	// profile exists.
+	// Reason is a CamelCase reason, e.g. IPSpaceExhausted.
 	// +optional
-	ShapeProfile string `json:"shapeProfile,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// +optional
+	Message string `json:"message,omitempty"`
+	// Until is when the nodes may be tried again.
+	Until metav1.Time `json:"until"`
 }
 
 // CapacityPoolList is a list of CapacityPools.

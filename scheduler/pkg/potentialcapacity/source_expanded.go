@@ -17,83 +17,116 @@ limitations under the License.
 package potentialcapacity
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/labels"
 
 	expandedv1alpha1 "example.com/sda-prototype/api/expanded/v1alpha1"
-	sdav1alpha1 "example.com/sda-prototype/api/sda/v1alpha1"
 	expandedlisters "example.com/sda-prototype/pkg/client/listers/expanded/v1alpha1"
 )
 
 // expandedSource reads the expanded model: one InstanceType per (pool,
-// instance type), each with its offerings. A candidate is one offering.
+// instance type), each with its own copy of the type's labels and capacity,
+// the pool's template and the offerings. It folds them into a Catalog by
+// grouping objects by instance type and by pool. That only works for objects
+// that factor: copies of the same fact must agree, a type and place must cost
+// the same in every pool, and each object's offerings must be the type's
+// offerings at the places its pool allows. Objects that don't are reported as
+// errors rather than guessed at.
 type expandedSource struct {
 	instanceTypes expandedlisters.InstanceTypeLister
 }
 
 var _ CandidateSource = &expandedSource{}
 
-func (s *expandedSource) Candidates() ([]*Candidate, error) {
+func (s *expandedSource) Catalog() (*Catalog, error) {
 	its, err := s.instanceTypes.List(labels.Everything())
 	if err != nil {
 		return nil, err
 	}
-	var candidates []*Candidate
+	slices.SortFunc(its, func(a, b *expandedv1alpha1.InstanceType) int {
+		return cmp.Or(cmp.Compare(a.Spec.InstanceType, b.Spec.InstanceType), cmp.Compare(a.Spec.Pool, b.Spec.Pool), cmp.Compare(a.Name, b.Name))
+	})
+
+	b := newCatalogBuilder()
+	typeNumber := map[string]int{}
+	typeSource := map[string]string{} // instance type -> first object describing it
 	for _, it := range its {
+		typeLabels := make(map[string]string, len(it.Spec.Labels)+1)
+		maps.Copy(typeLabels, it.Spec.Labels)
+		typeLabels[v1.LabelInstanceTypeStable] = it.Spec.InstanceType
+		t, ok := typeNumber[it.Spec.InstanceType]
+		if !ok {
+			t = b.addType(CatalogType{Name: it.Spec.InstanceType, Labels: typeLabels, Capacity: it.Spec.Capacity})
+			typeNumber[it.Spec.InstanceType], typeSource[it.Spec.InstanceType] = t, it.Name
+		} else if !maps.Equal(typeLabels, b.cat.Types[t].Labels) || !equality.Semantic.DeepEqual(it.Spec.Capacity, b.cat.Types[t].Capacity) {
+			return nil, fmt.Errorf("InstanceTypes %s and %s describe instance type %s with different labels or capacity",
+				typeSource[it.Spec.InstanceType], it.Name, it.Spec.InstanceType)
+		}
 		for _, o := range it.Spec.Offerings {
-			c, err := candidateFromExpanded(it, o)
+			price, err := parseWeight(o.Weight)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("InstanceType %s: offering %s/%s: %w", it.Name, o.Zone, o.CapacityType, err)
 			}
-			candidates = append(candidates, c)
+			if !b.offer(t, Place{Zone: o.Zone, CapacityType: o.CapacityType}, price) {
+				return nil, fmt.Errorf("InstanceType %s weighs offering %s/%s differently than another object of instance type %s; a type and place must cost the same in every pool",
+					it.Name, o.Zone, o.CapacityType, it.Spec.InstanceType)
+			}
 		}
 	}
-	return candidates, nil
-}
 
-func (s *expandedSource) Lookup(pool, instanceType, zone, capacityType string) (*Candidate, error) {
-	its, err := s.instanceTypes.List(labels.Everything())
-	if err != nil {
-		return nil, err
-	}
+	poolNumber := map[string]int{}
+	poolSource := map[string]string{} // pool -> first object describing it
 	for _, it := range its {
-		if it.Spec.Pool != pool || it.Spec.InstanceType != instanceType {
-			continue
+		p, ok := poolNumber[it.Spec.Pool]
+		if !ok {
+			p = len(b.cat.Pools)
+			poolNumber[it.Spec.Pool], poolSource[it.Spec.Pool] = p, it.Name
+			b.cat.Pools = append(b.cat.Pools, CatalogPool{
+				Name:        it.Spec.Pool,
+				Labels:      poolLabels(it.Spec.Pool, it.Spec.Template.Labels),
+				Taints:      it.Spec.Template.Taints,
+				Places:      make([]bool, len(b.cat.Places)),
+				Allocatable: make([]v1.ResourceList, len(b.cat.Types)),
+			})
 		}
+		pool := &b.cat.Pools[p]
+		if !maps.Equal(poolLabels(it.Spec.Pool, it.Spec.Template.Labels), pool.Labels) || !equality.Semantic.DeepEqual(it.Spec.Template.Taints, pool.Taints) {
+			return nil, fmt.Errorf("InstanceTypes %s and %s describe pool %s with different templates", poolSource[it.Spec.Pool], it.Name, it.Spec.Pool)
+		}
+		t := typeNumber[it.Spec.InstanceType]
+		if pool.Allocatable[t] != nil {
+			return nil, fmt.Errorf("pool %s has more than one InstanceType for instance type %s", it.Spec.Pool, it.Spec.InstanceType)
+		}
+		pool.Allocatable[t] = it.Spec.Allocatable
 		for _, o := range it.Spec.Offerings {
-			if o.Zone == zone && o.CapacityType == capacityType {
-				return candidateFromExpanded(it, o)
+			pool.Places[b.place(Place{Zone: o.Zone, CapacityType: o.CapacityType})] = true
+		}
+	}
+
+	// A pool offers a type at every place both allow; the object must say so.
+	for _, it := range its {
+		t, pool := typeNumber[it.Spec.InstanceType], &b.cat.Pools[poolNumber[it.Spec.Pool]]
+		var implied []Place
+		for place := range b.prices[t] {
+			if pool.Places[place] {
+				implied = append(implied, b.cat.Places[place])
 			}
 		}
+		listed := make([]Place, 0, len(it.Spec.Offerings))
+		for _, o := range it.Spec.Offerings {
+			listed = append(listed, Place{Zone: o.Zone, CapacityType: o.CapacityType})
+		}
+		slices.SortFunc(implied, comparePlaces)
+		slices.SortFunc(listed, comparePlaces)
+		if !slices.Equal(implied, listed) {
+			return nil, fmt.Errorf("InstanceType %s offers %v, but its pool's places and its instance type's offerings imply %v", it.Name, listed, implied)
+		}
 	}
-	return nil, nil
-}
-
-func candidateFromExpanded(it *expandedv1alpha1.InstanceType, o expandedv1alpha1.Offering) (*Candidate, error) {
-	price, err := strconv.ParseFloat(o.Price, 64)
-	if err != nil {
-		return nil, fmt.Errorf("InstanceType %s: invalid price %q: %w", it.Name, o.Price, err)
-	}
-	nodeLabels := make(map[string]string, len(it.Spec.Labels)+4)
-	maps.Copy(nodeLabels, it.Spec.Labels)
-	nodeLabels[v1.LabelInstanceTypeStable] = it.Spec.InstanceType
-	nodeLabels[sdav1alpha1.LabelPool] = it.Spec.Pool
-	nodeLabels[v1.LabelTopologyZone] = o.Zone
-	nodeLabels[sdav1alpha1.LabelCapacityType] = o.CapacityType
-	return &Candidate{
-		Pool:         it.Spec.Pool,
-		InstanceType: it.Spec.InstanceType,
-		Zone:         o.Zone,
-		CapacityType: o.CapacityType,
-		Labels:       nodeLabels,
-		Taints:       slices.Clone(it.Spec.Taints),
-		Capacity:     it.Spec.Capacity.DeepCopy(),
-		Allocatable:  it.Spec.Allocatable.DeepCopy(),
-		Price:        price,
-	}, nil
+	return b.build(), nil
 }

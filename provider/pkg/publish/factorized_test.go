@@ -20,6 +20,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -29,13 +30,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	expandedv1alpha1 "example.com/sda-prototype/api/expanded/v1alpha1"
 	factorizedv1alpha1 "example.com/sda-prototype/api/factorized/v1alpha1"
 	sdav1alpha1 "example.com/sda-prototype/api/sda/v1alpha1"
 	"example.com/sda-prototype/provider/pkg/config"
 )
 
-// general and batch reserve the same resources, written differently, so they
-// must share a profile; big reserves more memory and gets its own.
+// batch reserves the same resources as general, written differently; big
+// reserves more memory. Each pool publishes its own allocatable.
 const testConfig = `
 zones: [zone-a, zone-b]
 instanceTypes:
@@ -47,7 +49,7 @@ pools:
   instanceTypes: [s-2, s-4]
   reserved: {cpu: 100m, memory: 512Mi}
 - name: batch
-  instanceTypes: [s-4, s-8]
+  instanceTypes: [s-8, s-4]
   zones: [zone-a]
   capacityTypes:
   - {name: on-demand, priceMultiplier: 1}
@@ -74,10 +76,18 @@ func newFactorized(t *testing.T, objects ...client.Object) *Factorized {
 	}
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithStatusSubresource(&factorizedv1alpha1.CapacityPool{}).
+		WithStatusSubresource(&factorizedv1alpha1.CapacityPool{}, &factorizedv1alpha1.InstanceType{}).
 		WithObjects(objects...).
 		Build()
 	return &Factorized{Client: c, Config: cfg}
+}
+
+func allocatable(cpu, memory string) corev1.ResourceList {
+	return corev1.ResourceList{
+		corev1.ResourceCPU:    resource.MustParse(cpu),
+		corev1.ResourceMemory: resource.MustParse(memory),
+		corev1.ResourcePods:   resource.MustParse("110"),
+	}
 }
 
 func TestFactorizedDesired(t *testing.T) {
@@ -101,10 +111,15 @@ func TestFactorizedDesired(t *testing.T) {
 			corev1.LabelOSStable:           "linux",
 			corev1.LabelArchStable:         "amd64",
 		},
-		BasePrice: "0.2",
+		// Every place some pool offers s-4 in, priced the same for all pools.
+		Offerings: []factorizedv1alpha1.Offering{
+			{Zone: "zone-a", CapacityType: "on-demand", Weight: "0.2"},
+			{Zone: "zone-a", CapacityType: "spot", Weight: "0.06"},
+			{Zone: "zone-b", CapacityType: "on-demand", Weight: "0.2"},
+		},
 	}
 	if s4.Name != "s-4" || !equality.Semantic.DeepEqual(s4.Spec, wantS4) {
-		t.Errorf("catalog entry %s = %+v, want %+v", s4.Name, s4.Spec, wantS4)
+		t.Errorf("catalog entry %s = %+v\nwant %+v", s4.Name, s4.Spec, wantS4)
 	}
 
 	pools := map[string]*factorizedv1alpha1.CapacityPool{}
@@ -115,19 +130,10 @@ func TestFactorizedDesired(t *testing.T) {
 	if general == nil || batch == nil || big == nil {
 		t.Fatalf("pools = %v, want general, batch and big", desired.CapacityPools)
 	}
-	if general.Status.ShapeProfile != batch.Status.ShapeProfile {
-		t.Errorf("general and batch reference profiles %s and %s; the same reserved resources must share one",
-			general.Status.ShapeProfile, batch.Status.ShapeProfile)
-	}
-	if big.Status.ShapeProfile == general.Status.ShapeProfile {
-		t.Errorf("big shares profile %s with general despite reserving more memory", big.Status.ShapeProfile)
-	}
 
 	wantBatch := factorizedv1alpha1.CapacityPoolSpec{
-		InstanceTypeSelector: []corev1.NodeSelectorRequirement{
-			{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"s-4", "s-8"}},
-		},
 		Requirements: []corev1.NodeSelectorRequirement{
+			{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"s-8", "s-4"}},
 			{Key: corev1.LabelTopologyZone, Operator: corev1.NodeSelectorOpIn, Values: []string{"zone-a"}},
 			{Key: sdav1alpha1.LabelCapacityType, Operator: corev1.NodeSelectorOpIn, Values: []string{"on-demand", "spot"}},
 		},
@@ -135,57 +141,44 @@ func TestFactorizedDesired(t *testing.T) {
 			Labels: map[string]string{"workload": "batch"},
 			Taints: []corev1.Taint{{Key: "workload", Value: "batch", Effect: corev1.TaintEffectNoSchedule}},
 		},
-		// No modifier for on-demand: its multiplier is 1.
-		PriceModifiers: []factorizedv1alpha1.PriceModifier{{
-			Requirements: []corev1.NodeSelectorRequirement{
-				{Key: sdav1alpha1.LabelCapacityType, Operator: corev1.NodeSelectorOpIn, Values: []string{"spot"}},
-			},
-			Multiplier: "0.3",
-		}},
 	}
 	if !equality.Semantic.DeepEqual(batch.Spec, wantBatch) {
 		t.Errorf("batch spec = %+v\nwant %+v", batch.Spec, wantBatch)
 	}
 
-	profiles := map[string]*factorizedv1alpha1.ShapeProfile{}
-	for _, profile := range desired.ShapeProfiles {
-		profiles[profile.Name] = profile
-	}
-	if len(profiles) != 2 {
-		t.Fatalf("got %d ShapeProfiles, want 2", len(profiles))
-	}
-	allocatable := func(cpu, memory string) corev1.ResourceList {
-		return corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse(cpu),
-			corev1.ResourceMemory: resource.MustParse(memory),
-			corev1.ResourcePods:   resource.MustParse("110"),
+	for _, tc := range []struct {
+		pool *factorizedv1alpha1.CapacityPool
+		want []factorizedv1alpha1.PoolInstanceType
+	}{
+		{pool: general, want: []factorizedv1alpha1.PoolInstanceType{
+			{Name: "s-2", Allocatable: allocatable("1900m", "7680Mi")},
+			{Name: "s-4", Allocatable: allocatable("3900m", "15872Mi")},
+		}},
+		// Sorted by name.
+		{pool: batch, want: []factorizedv1alpha1.PoolInstanceType{
+			{Name: "s-4", Allocatable: allocatable("3900m", "15872Mi")},
+			{Name: "s-8", Allocatable: allocatable("7900m", "32256Mi")},
+		}},
+		{pool: big, want: []factorizedv1alpha1.PoolInstanceType{{Name: "s-8", Allocatable: allocatable("7900m", "30Gi")}}},
+	} {
+		if got := tc.pool.Status.InstanceTypes; !equality.Semantic.DeepEqual(got, tc.want) {
+			t.Errorf("%s status.instanceTypes = %+v\nwant %+v", tc.pool.Name, got, tc.want)
 		}
-	}
-	// The shared profile covers the types of both pools that use it.
-	wantShared := []factorizedv1alpha1.Shape{
-		{InstanceType: "s-2", Allocatable: allocatable("1900m", "7680Mi")},
-		{InstanceType: "s-4", Allocatable: allocatable("3900m", "15872Mi")},
-		{InstanceType: "s-8", Allocatable: allocatable("7900m", "32256Mi")},
-	}
-	if got := profiles[general.Status.ShapeProfile].Status.Shapes; !equality.Semantic.DeepEqual(got, wantShared) {
-		t.Errorf("shared profile shapes = %+v\nwant %+v", got, wantShared)
-	}
-	wantBig := []factorizedv1alpha1.Shape{{InstanceType: "s-8", Allocatable: allocatable("7900m", "30Gi")}}
-	if got := profiles[big.Status.ShapeProfile].Status.Shapes; !equality.Semantic.DeepEqual(got, wantBig) {
-		t.Errorf("big profile shapes = %+v\nwant %+v", got, wantBig)
 	}
 }
 
 func TestFactorizedPublish(t *testing.T) {
 	managed := map[string]string{managedByLabel: managedByValue}
-	stalePool := &factorizedv1alpha1.CapacityPool{
-		ObjectMeta: metav1.ObjectMeta{Name: "removed", Labels: managed},
-		Status:     factorizedv1alpha1.CapacityPoolStatus{ShapeProfile: "old-config"},
-	}
-	staleProfile := &factorizedv1alpha1.ShapeProfile{ObjectMeta: metav1.ObjectMeta{Name: "old-config", Labels: managed}}
+	stalePool := &factorizedv1alpha1.CapacityPool{ObjectMeta: metav1.ObjectMeta{Name: "removed", Labels: managed}}
 	staleType := &factorizedv1alpha1.InstanceType{ObjectMeta: metav1.ObjectMeta{Name: "s-64", Labels: managed}}
 	foreignType := &factorizedv1alpha1.InstanceType{ObjectMeta: metav1.ObjectMeta{Name: "someone-elses"}}
-	p := newFactorized(t, stalePool, staleProfile, staleType, foreignType)
+	// Someone else marked part of general unavailable; publishing keeps it.
+	outage := factorizedv1alpha1.PoolUnavailable{Reason: "IPSpaceExhausted", Until: metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))}
+	general := &factorizedv1alpha1.CapacityPool{
+		ObjectMeta: metav1.ObjectMeta{Name: "general", Labels: managed},
+		Status:     factorizedv1alpha1.CapacityPoolStatus{Unavailable: []factorizedv1alpha1.PoolUnavailable{outage}},
+	}
+	p := newFactorized(t, stalePool, staleType, foreignType, general)
 	ctx := context.Background()
 
 	// Twice: the second run must find everything up to date.
@@ -204,17 +197,11 @@ func TestFactorizedPublish(t *testing.T) {
 		if err := p.Client.Get(ctx, client.ObjectKeyFromObject(want), got); err != nil {
 			t.Fatal(err)
 		}
-		if !equality.Semantic.DeepEqual(got.Spec, want.Spec) || got.Status != want.Status {
+		if !equality.Semantic.DeepEqual(got.Spec, want.Spec) || !equality.Semantic.DeepEqual(got.Status.InstanceTypes, want.Status.InstanceTypes) {
 			t.Errorf("CapacityPool %s = %+v %+v, want %+v %+v", want.Name, got.Spec, got.Status, want.Spec, want.Status)
 		}
-	}
-	for _, want := range desired.ShapeProfiles {
-		got := &factorizedv1alpha1.ShapeProfile{}
-		if err := p.Client.Get(ctx, client.ObjectKeyFromObject(want), got); err != nil {
-			t.Fatal(err)
-		}
-		if !equality.Semantic.DeepEqual(got.Status, want.Status) {
-			t.Errorf("ShapeProfile %s = %+v, want %+v", want.Name, got.Status, want.Status)
+		if want.Name == "general" && !equality.Semantic.DeepEqual(got.Status.Unavailable, []factorizedv1alpha1.PoolUnavailable{outage}) {
+			t.Errorf("general status.unavailable = %+v, want the outage kept", got.Status.Unavailable)
 		}
 	}
 	var types factorizedv1alpha1.InstanceTypeList
@@ -229,9 +216,46 @@ func TestFactorizedPublish(t *testing.T) {
 	if want := []string{"s-2", "s-4", "s-8", "someone-elses"}; !slices.Equal(names, want) {
 		t.Errorf("InstanceTypes = %v, want %v: stale published ones deleted, others kept", names, want)
 	}
-	for _, stale := range []client.Object{stalePool, staleProfile} {
-		if err := p.Client.Get(ctx, client.ObjectKeyFromObject(stale), stale); err == nil {
-			t.Errorf("stale %T %s wasn't deleted", stale, stale.GetName())
-		}
+	if err := p.Client.Get(ctx, client.ObjectKeyFromObject(stalePool), stalePool); err == nil {
+		t.Errorf("stale CapacityPool %s wasn't deleted", stalePool.Name)
+	}
+}
+
+// The expanded model keeps the instance type's labels apart from the pool
+// template's, like the factorized one.
+func TestExpandedDesired(t *testing.T) {
+	f := newFactorized(t)
+	desired, err := (&Expanded{Config: f.Config}).Desired()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(desired) != 5 {
+		t.Fatalf("got %d expanded InstanceTypes, want one per pool and instance type", len(desired))
+	}
+	got := desired["batch.s-4"]
+	if got == nil {
+		t.Fatalf("no batch.s-4 in %v", desired)
+	}
+	want := expandedv1alpha1.InstanceTypeSpec{
+		Pool:         "batch",
+		InstanceType: "s-4",
+		Labels: map[string]string{
+			corev1.LabelInstanceTypeStable: "s-4",
+			corev1.LabelOSStable:           "linux",
+			corev1.LabelArchStable:         "amd64",
+		},
+		Template: expandedv1alpha1.NodeTemplate{
+			Labels: map[string]string{"workload": "batch"},
+			Taints: []corev1.Taint{{Key: "workload", Value: "batch", Effect: corev1.TaintEffectNoSchedule}},
+		},
+		Capacity:    corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("16Gi"), corev1.ResourcePods: resource.MustParse("110")},
+		Allocatable: allocatable("3900m", "15872Mi"),
+		Offerings: []expandedv1alpha1.Offering{
+			{Zone: "zone-a", CapacityType: "on-demand", Weight: "0.2"},
+			{Zone: "zone-a", CapacityType: "spot", Weight: "0.06"},
+		},
+	}
+	if !equality.Semantic.DeepEqual(got.Spec, want) {
+		t.Errorf("batch.s-4 = %+v\nwant %+v", got.Spec, want)
 	}
 }

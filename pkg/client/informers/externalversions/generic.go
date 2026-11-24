@@ -63,8 +63,6 @@ func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Factorized().V1alpha1().CapacityPools().Informer()}, nil
 	case factorizedv1alpha1.SchemeGroupVersion.WithResource("instancetypes"):
 		return &genericInformer{resource: resource.GroupResource(), informer: f.Factorized().V1alpha1().InstanceTypes().Informer()}, nil
-	case factorizedv1alpha1.SchemeGroupVersion.WithResource("shapeprofiles"):
-		return &genericInformer{resource: resource.GroupResource(), informer: f.Factorized().V1alpha1().ShapeProfiles().Informer()}, nil
 
 		// Group=sda.x-k8s.io, Version=v1alpha1
 	case sdav1alpha1.SchemeGroupVersion.WithResource("nodeclaims"):

@@ -19,7 +19,7 @@ package publish
 import (
 	"context"
 	"fmt"
-	"strconv"
+	"maps"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -74,11 +74,12 @@ func (p *Expanded) Desired() (map[string]*expandedv1alpha1.InstanceType, error) 
 			if err != nil {
 				return nil, err
 			}
+			it, _ := p.Config.InstanceType(typeName)
 			offerings, err := p.Config.Offerings(pool.Name, typeName)
 			if err != nil {
 				return nil, err
 			}
-			it := &expandedv1alpha1.InstanceType{
+			eit := &expandedv1alpha1.InstanceType{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: pool.Name + "." + typeName,
 					Labels: map[string]string{
@@ -89,20 +90,23 @@ func (p *Expanded) Desired() (map[string]*expandedv1alpha1.InstanceType, error) 
 				Spec: expandedv1alpha1.InstanceTypeSpec{
 					Pool:         pool.Name,
 					InstanceType: typeName,
-					Labels:       tmpl.Labels,
-					Taints:       tmpl.Taints,
-					Capacity:     tmpl.Capacity,
-					Allocatable:  tmpl.Allocatable,
+					Labels:       it.HardwareLabels(),
+					Template: expandedv1alpha1.NodeTemplate{
+						Labels: maps.Clone(pool.Labels),
+						Taints: tmpl.Taints,
+					},
+					Capacity:    tmpl.Capacity,
+					Allocatable: tmpl.Allocatable,
 				},
 			}
 			for _, o := range offerings {
-				it.Spec.Offerings = append(it.Spec.Offerings, expandedv1alpha1.Offering{
+				eit.Spec.Offerings = append(eit.Spec.Offerings, expandedv1alpha1.Offering{
 					Zone:         o.Zone,
 					CapacityType: o.CapacityType,
-					Price:        strconv.FormatFloat(o.Price, 'f', -1, 64),
+					Weight:       formatDecimal(o.Price),
 				})
 			}
-			desired[it.Name] = it
+			desired[eit.Name] = eit
 		}
 	}
 	return desired, nil

@@ -25,7 +25,3 @@ type CapacityPoolListerExpansion interface{}
 // InstanceTypeListerExpansion allows custom methods to be added to
 // InstanceTypeLister.
 type InstanceTypeListerExpansion interface{}
-
-// ShapeProfileListerExpansion allows custom methods to be added to
-// ShapeProfileLister.
-type ShapeProfileListerExpansion interface{}

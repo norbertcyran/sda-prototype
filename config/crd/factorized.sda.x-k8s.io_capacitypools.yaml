@@ -17,9 +17,6 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .status.shapeProfile
-      name: ShapeProfile
-      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -28,9 +25,10 @@ spec:
       openAPIV3Schema:
         description: |-
           CapacityPool describes a space of nodes the provider can create: which
-          catalog entries can back them, which values the open dimensions can take,
-          what every node carries, and how prices are adjusted. The name is the pool
-          name used in NodeClaims and in the sda.x-k8s.io/pool label.
+          catalog instance types and which offerings can back them, what every node
+          carries, and, in its status, the allocatable of each instance type under
+          the pool's node configuration. The name is the pool name used in
+          NodeClaims and in the sda.x-k8s.io/pool label.
         properties:
           apiVersion:
             description: |-
@@ -50,106 +48,16 @@ spec:
           metadata:
             type: object
           spec:
-            description: |-
-              CapacityPoolSpec holds the facts that depend on the pool. Ranges are stored,
-              not enumerated: the scheduler expands them into candidates.
+            description: CapacityPoolSpec is the pool's policy.
             properties:
-              instanceTypeSelector:
-                description: |-
-                  InstanceTypeSelector selects the catalog InstanceTypes that can back
-                  nodes of this pool, by their labels. All requirements must match; an
-                  empty selector selects the whole catalog.
-                items:
-                  description: |-
-                    A node selector requirement is a selector that contains values, a key, and an operator
-                    that relates the key and values.
-                  properties:
-                    key:
-                      description: The label key that the selector applies to.
-                      type: string
-                    operator:
-                      description: |-
-                        Represents a key's relationship to a set of values.
-                        Valid operators are In, NotIn, Exists, DoesNotExist. Gt, and Lt.
-                      type: string
-                    values:
-                      description: |-
-                        An array of string values. If the operator is In or NotIn,
-                        the values array must be non-empty. If the operator is Exists or DoesNotExist,
-                        the values array must be empty. If the operator is Gt or Lt, the values
-                        array must have a single element, which will be interpreted as an integer.
-                        This array is replaced during a strategic merge patch.
-                      items:
-                        type: string
-                      type: array
-                      x-kubernetes-list-type: atomic
-                  required:
-                  - key
-                  - operator
-                  type: object
-                type: array
-                x-kubernetes-list-type: atomic
-              priceModifiers:
-                description: |-
-                  PriceModifiers adjust catalog prices for this pool. The effective price
-                  of a node is the catalog base price times the multipliers of all
-                  modifiers whose requirements match the node's labels.
-                items:
-                  description: |-
-                    PriceModifier multiplies the price of the nodes it selects, e.g. a spot
-                    discount. A rule replaces rewriting the price of every offering it covers.
-                  properties:
-                    multiplier:
-                      description: Multiplier is a decimal string, e.g. "0.3" for
-                        a 70% discount.
-                      pattern: ^[0-9]+(\.[0-9]+)?$
-                      type: string
-                    requirements:
-                      description: |-
-                        Requirements select the nodes the modifier applies to, by their labels:
-                        catalog labels, pool labels, zone and capacity type. All requirements
-                        must match; no requirements match every node of the pool.
-                      items:
-                        description: |-
-                          A node selector requirement is a selector that contains values, a key, and an operator
-                          that relates the key and values.
-                        properties:
-                          key:
-                            description: The label key that the selector applies to.
-                            type: string
-                          operator:
-                            description: |-
-                              Represents a key's relationship to a set of values.
-                              Valid operators are In, NotIn, Exists, DoesNotExist. Gt, and Lt.
-                            type: string
-                          values:
-                            description: |-
-                              An array of string values. If the operator is In or NotIn,
-                              the values array must be non-empty. If the operator is Exists or DoesNotExist,
-                              the values array must be empty. If the operator is Gt or Lt, the values
-                              array must have a single element, which will be interpreted as an integer.
-                              This array is replaced during a strategic merge patch.
-                            items:
-                              type: string
-                            type: array
-                            x-kubernetes-list-type: atomic
-                        required:
-                        - key
-                        - operator
-                        type: object
-                      type: array
-                      x-kubernetes-list-type: atomic
-                  required:
-                  - multiplier
-                  type: object
-                type: array
-                x-kubernetes-list-type: atomic
               requirements:
                 description: |-
-                  Requirements list the values the open dimensions can take. Every node of
-                  the pool gets exactly one value of each, which the scheduler pins in the
-                  NodeClaim. Both topology.kubernetes.io/zone and sda.x-k8s.io/capacity-type
-                  must be listed, with operator In; other keys aren't supported yet.
+                  Requirements restrict what the pool may launch. Requirements on
+                  topology.kubernetes.io/zone and sda.x-k8s.io/capacity-type select
+                  offerings of the instance types; requirements on any other key select
+                  instance types by their labels (spec.labels, plus
+                  node.kubernetes.io/instance-type set to the name). All must hold; none
+                  allow everything. Both the scheduler and the provider enforce them.
                 items:
                   description: |-
                     A node selector requirement is a selector that contains values, a key, and an operator
@@ -224,19 +132,159 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                 type: object
-            required:
-            - requirements
             type: object
           status:
             description: CapacityPoolStatus is written by the provider.
             properties:
-              shapeProfile:
+              conditions:
+                description: Conditions are for humans; the scheduler doesn't read
+                  them.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              instanceTypes:
                 description: |-
-                  ShapeProfile names the ShapeProfile with the allocatable of this pool's
-                  instance types under its current node configuration. Pools with the same
-                  configuration share a profile. The scheduler ignores the pool until the
-                  profile exists.
-                type: string
+                  InstanceTypes lists every instance type the pool can launch now, with
+                  the allocatable its nodes are guaranteed to have: the minimum over the
+                  node templates a launch could use. An instance type the requirements
+                  allow but that isn't listed here isn't offered yet, so widening the
+                  requirements takes effect once this list catches up.
+                items:
+                  description: PoolInstanceType is the allocatable of one instance
+                    type in a pool.
+                  properties:
+                    allocatable:
+                      additionalProperties:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      description: |-
+                        Allocatable is a lower bound: every node the pool creates with this
+                        instance type has at least this much.
+                      type: object
+                    name:
+                      description: Name is the name of the catalog InstanceType.
+                      minLength: 1
+                      type: string
+                  required:
+                  - allocatable
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              unavailable:
+                description: |-
+                  Unavailable lists pool-scoped outages, e.g. an exhausted subnet: what
+                  the requirements select can't be launched until the given time.
+                items:
+                  description: PoolUnavailable marks part of a pool as unavailable
+                    until a given time.
+                  properties:
+                    message:
+                      type: string
+                    reason:
+                      description: Reason is a CamelCase reason, e.g. IPSpaceExhausted.
+                      type: string
+                    requirements:
+                      description: |-
+                        Requirements select the affected nodes by their labels: instance type
+                        labels, zone and capacity type. None select the whole pool.
+                      items:
+                        description: |-
+                          A node selector requirement is a selector that contains values, a key, and an operator
+                          that relates the key and values.
+                        properties:
+                          key:
+                            description: The label key that the selector applies to.
+                            type: string
+                          operator:
+                            description: |-
+                              Represents a key's relationship to a set of values.
+                              Valid operators are In, NotIn, Exists, DoesNotExist. Gt, and Lt.
+                            type: string
+                          values:
+                            description: |-
+                              An array of string values. If the operator is In or NotIn,
+                              the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                              the values array must be empty. If the operator is Gt or Lt, the values
+                              array must have a single element, which will be interpreted as an integer.
+                              This array is replaced during a strategic merge patch.
+                            items:
+                              type: string
+                            type: array
+                            x-kubernetes-list-type: atomic
+                        required:
+                        - key
+                        - operator
+                        type: object
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    until:
+                      description: Until is when the nodes may be tried again.
+                      format: date-time
+                      type: string
+                  required:
+                  - until
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         required:
         - spec
