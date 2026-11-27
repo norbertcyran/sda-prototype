@@ -55,8 +55,8 @@ func (f *genericInformer) Lister() cache.GenericLister {
 func (f *sharedInformerFactory) ForResource(resource schema.GroupVersionResource) (GenericInformer, error) {
 	switch resource {
 	// Group=expanded.sda.x-k8s.io, Version=v1alpha1
-	case v1alpha1.SchemeGroupVersion.WithResource("instancetypes"):
-		return &genericInformer{resource: resource.GroupResource(), informer: f.Expanded().V1alpha1().InstanceTypes().Informer()}, nil
+	case v1alpha1.SchemeGroupVersion.WithResource("offerings"):
+		return &genericInformer{resource: resource.GroupResource(), informer: f.Expanded().V1alpha1().Offerings().Informer()}, nil
 
 		// Group=factorized.sda.x-k8s.io, Version=v1alpha1
 	case factorizedv1alpha1.SchemeGroupVersion.WithResource("capacitypools"):

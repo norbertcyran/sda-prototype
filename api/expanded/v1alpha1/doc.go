@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package v1alpha1 contains the expanded capacity model: one pre-rendered
-// InstanceType per (pool, instance type), similar to Karpenter's internal
-// InstanceType with embedded offerings.
+// Package v1alpha1 contains the expanded capacity model: one fully rendered
+// Offering per (pool, instance type, zone, capacity type), the flat list of
+// possible nodes a Karpenter-style solver walks.
 //
 // +kubebuilder:object:generate=true
 // +groupName=expanded.sda.x-k8s.io

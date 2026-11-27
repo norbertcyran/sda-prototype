@@ -18,6 +18,7 @@ package publish
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -221,24 +222,29 @@ func TestFactorizedPublish(t *testing.T) {
 	}
 }
 
-// The expanded model keeps the instance type's labels apart from the pool
-// template's, like the factorized one.
+// The expanded model renders one Offering per pool, instance type, zone and
+// capacity type, with the instance type's labels apart from the pool
+// template's.
 func TestExpandedDesired(t *testing.T) {
 	f := newFactorized(t)
 	desired, err := (&Expanded{Config: f.Config}).Desired()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(desired) != 5 {
-		t.Fatalf("got %d expanded InstanceTypes, want one per pool and instance type", len(desired))
+	// general: 2 types x 2 zones; batch: 2 types x 1 zone x 2 capacity types;
+	// big: 1 type x 2 zones.
+	if len(desired) != 10 {
+		t.Fatalf("got %d Offerings, want one per pool, instance type, zone and capacity type: %v", len(desired), slices.Sorted(maps.Keys(desired)))
 	}
-	got := desired["batch.s-4"]
+	got := desired["batch.s-4.zone-a.spot"]
 	if got == nil {
-		t.Fatalf("no batch.s-4 in %v", desired)
+		t.Fatalf("no batch.s-4.zone-a.spot in %v", slices.Sorted(maps.Keys(desired)))
 	}
-	want := expandedv1alpha1.InstanceTypeSpec{
+	want := expandedv1alpha1.OfferingSpec{
 		Pool:         "batch",
 		InstanceType: "s-4",
+		Zone:         "zone-a",
+		CapacityType: "spot",
 		Labels: map[string]string{
 			corev1.LabelInstanceTypeStable: "s-4",
 			corev1.LabelOSStable:           "linux",
@@ -250,12 +256,50 @@ func TestExpandedDesired(t *testing.T) {
 		},
 		Capacity:    corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("16Gi"), corev1.ResourcePods: resource.MustParse("110")},
 		Allocatable: allocatable("3900m", "15872Mi"),
-		Offerings: []expandedv1alpha1.Offering{
-			{Zone: "zone-a", CapacityType: "on-demand", Weight: "0.2"},
-			{Zone: "zone-a", CapacityType: "spot", Weight: "0.06"},
-		},
+		Weight:      "0.06",
 	}
 	if !equality.Semantic.DeepEqual(got.Spec, want) {
-		t.Errorf("batch.s-4 = %+v\nwant %+v", got.Spec, want)
+		t.Errorf("batch.s-4.zone-a.spot = %+v\nwant %+v", got.Spec, want)
+	}
+	if got.Labels[sdav1alpha1.LabelPool] != "batch" || len(got.Labels) != 2 {
+		t.Errorf("object labels = %v, want the pool and managed-by labels only", got.Labels)
+	}
+}
+
+func TestExpandedPublish(t *testing.T) {
+	cfg, err := config.Parse([]byte(testConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheme := runtime.NewScheme()
+	if err := expandedv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	stale := &expandedv1alpha1.Offering{ObjectMeta: metav1.ObjectMeta{Name: "removed.s-2.zone-a.on-demand", Labels: map[string]string{managedByLabel: managedByValue}}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stale).Build()
+	p := &Expanded{Client: c, Config: cfg, Workers: 3}
+	ctx := context.Background()
+	for range 2 {
+		if err := p.Publish(ctx); err != nil {
+			t.Fatalf("Publish: %v", err)
+		}
+	}
+	var list expandedv1alpha1.OfferingList
+	if err := c.List(ctx, &list); err != nil {
+		t.Fatal(err)
+	}
+	desired, err := p.Desired()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, o := range list.Items {
+		names = append(names, o.Name)
+		if !equality.Semantic.DeepEqual(o.Spec, desired[o.Name].Spec) {
+			t.Errorf("Offering %s = %+v, want %+v", o.Name, o.Spec, desired[o.Name].Spec)
+		}
+	}
+	if want := slices.Sorted(maps.Keys(desired)); !slices.Equal(slices.Sorted(slices.Values(names)), want) {
+		t.Errorf("Offerings = %v, want %v", names, want)
 	}
 }

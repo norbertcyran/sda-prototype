@@ -49,6 +49,11 @@ func main() {
 func run() error {
 	configPath := flag.String("config", "provider/config/demo.yaml", "Path to the provider config.")
 	capacityModel := flag.String("capacity-model", "expanded", "Capacity model to publish: expanded or factorized.")
+	// The expanded model publishes one object per offering; at client-go's
+	// default of 5 requests per second that takes hours.
+	qps := flag.Float64("kube-api-qps", 200, "Requests per second to the API server.")
+	burst := flag.Int("kube-api-burst", 400, "Burst of requests to the API server.")
+	countOfferings := flag.Bool("count-offerings", false, "Print how many objects the config publishes under -capacity-model and exit.")
 	zapOpts := zap.Options{Development: true}
 	zapOpts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -58,6 +63,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if *countOfferings {
+		return printObjectCount(cfg, *capacityModel)
+	}
 
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
@@ -65,7 +73,9 @@ func run() error {
 	utilruntime.Must(expandedv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(factorizedv1alpha1.AddToScheme(scheme))
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	restConfig := ctrl.GetConfigOrDie()
+	restConfig.QPS, restConfig.Burst = float32(*qps), *burst
+	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
@@ -90,4 +100,27 @@ func run() error {
 		return fmt.Errorf("setting up actuator: %w", err)
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())
+}
+
+// printObjectCount prints how many objects the config publishes in a capacity
+// model: Offerings (expanded), or InstanceTypes plus CapacityPools
+// (factorized). hack/burst.sh waits for that many.
+func printObjectCount(cfg *config.Config, capacityModel string) error {
+	switch capacityModel {
+	case "expanded":
+		desired, err := (&publish.Expanded{Config: cfg}).Desired()
+		if err != nil {
+			return err
+		}
+		fmt.Println(len(desired))
+	case "factorized":
+		desired, err := (&publish.Factorized{Config: cfg}).Desired()
+		if err != nil {
+			return err
+		}
+		fmt.Println(len(desired.InstanceTypes) + len(desired.CapacityPools))
+	default:
+		return fmt.Errorf("unknown capacity model %q, supported: expanded, factorized", capacityModel)
+	}
+	return nil
 }

@@ -25,24 +25,24 @@ import (
 	cache "k8s.io/client-go/tools/cache"
 )
 
-// InstanceTypeLister helps list InstanceTypes.
+// OfferingLister helps list Offerings.
 // All objects returned here must be treated as read-only.
-type InstanceTypeLister interface {
-	// List lists all InstanceTypes in the indexer.
+type OfferingLister interface {
+	// List lists all Offerings in the indexer.
 	// Objects returned here must be treated as read-only.
-	List(selector labels.Selector) (ret []*expandedv1alpha1.InstanceType, err error)
-	// Get retrieves the InstanceType from the index for a given name.
+	List(selector labels.Selector) (ret []*expandedv1alpha1.Offering, err error)
+	// Get retrieves the Offering from the index for a given name.
 	// Objects returned here must be treated as read-only.
-	Get(name string) (*expandedv1alpha1.InstanceType, error)
-	InstanceTypeListerExpansion
+	Get(name string) (*expandedv1alpha1.Offering, error)
+	OfferingListerExpansion
 }
 
-// instanceTypeLister implements the InstanceTypeLister interface.
-type instanceTypeLister struct {
-	listers.ResourceIndexer[*expandedv1alpha1.InstanceType]
+// offeringLister implements the OfferingLister interface.
+type offeringLister struct {
+	listers.ResourceIndexer[*expandedv1alpha1.Offering]
 }
 
-// NewInstanceTypeLister returns a new InstanceTypeLister.
-func NewInstanceTypeLister(indexer cache.Indexer) InstanceTypeLister {
-	return &instanceTypeLister{listers.New[*expandedv1alpha1.InstanceType](indexer, expandedv1alpha1.Resource("instancetype"))}
+// NewOfferingLister returns a new OfferingLister.
+func NewOfferingLister(indexer cache.Indexer) OfferingLister {
+	return &offeringLister{listers.New[*expandedv1alpha1.Offering](indexer, expandedv1alpha1.Resource("offering"))}
 }

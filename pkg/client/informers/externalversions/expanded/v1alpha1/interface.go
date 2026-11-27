@@ -24,8 +24,8 @@ import (
 
 // Interface provides access to all the informers in this group version.
 type Interface interface {
-	// InstanceTypes returns a InstanceTypeInformer.
-	InstanceTypes() TypedInstanceTypeInformer
+	// Offerings returns a OfferingInformer.
+	Offerings() TypedOfferingInformer
 }
 
 type version struct {
@@ -39,7 +39,7 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// InstanceTypes returns a TypedInstanceTypeInformer.
-func (v *version) InstanceTypes() TypedInstanceTypeInformer {
-	return &instanceTypeInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
+// Offerings returns a TypedOfferingInformer.
+func (v *version) Offerings() TypedOfferingInformer {
+	return &offeringInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

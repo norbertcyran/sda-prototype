@@ -10,8 +10,9 @@ The prototype is meant to answer three questions:
 1. Can kube-scheduler order capacity through a plugin, without framework
    changes, using its real Filter plugins as the only fit check?
 2. Which API shape for potential capacity holds up better: one fully rendered
-   object per pool and instance type (expanded), or a shared catalog of
-   instance types plus pools that own their allocatable (factorized)?
+   object per possible node (expanded, searched with Karpenter's solver), or
+   a shared catalog of instance types plus pools that own their allocatable
+   (factorized)?
 3. Does allocatable work as a contract, a lower bound the provider guarantees?
    What happens when the provider breaks it?
 
@@ -22,13 +23,21 @@ Everything runs on kind with kwok nodes; nothing talks to a cloud.
 ```
 pod fits no existing node, and preemption doesn't help
   → PotentialCapacity (PostFilter plugin, after DefaultPreemption)
-      1. pod already nominated to a claim whose node isn't ready yet → keep waiting
-      2. an in-flight claim has room for the pod → nominate the pod to it
-      3. otherwise create a NodeClaim for the cheapest potential node the pod fits
+      1. pod already planned on a claim whose node isn't ready yet → keep waiting
+         (its node is ready but rejected the pod → leave the claim, plan again)
+      2. the planner finds room for the pod:
+         expanded:   Karpenter's solver over Offerings; an unwritten (held) or
+                     written claim with room, or a new held claim
+         factorized: P1's scan; a written claim with room, or a new NodeClaim
   → pod.status.nominatedNodeName = <claim name>
-  → the provider picks an offering that satisfies the claim's requirements,
-    creates a node named after the claim and reports what it launched
-  → once the node is ready, the plugin requeues the pod and it binds
+  → expanded: the creator writes a held claim once no pod joined it for
+    150 ms (at most 1.5 s after it opened), and patches the requests of
+    written claims that pods join
+  → the provider picks the cheapest offering that satisfies the claim's
+    requirements and covers its requests, creates a node named after the
+    claim and reports what it launched
+  → PreEnqueue keeps the pod out of the queue until the node is ready; then
+    the plugin requeues the pod and it binds
 ```
 
 ## Design decisions
@@ -60,68 +69,77 @@ pod fits no existing node, and preemption doesn't help
 - **Allocatable is a lower bound the provider guarantees.** The provider
   renders what it advertises and the nodes it creates from the same config,
   so the two can't drift apart. Scenario S6 breaks this on purpose.
-- **Two capacity models behind one interface** (`CandidateSource`), so they
-  can be compared with identical scheduler code (see below).
+- **Two capacity models behind one interface** (`planner`), so their cost
+  can be compared (see below).
 - **Cheapest fit per pod.** Candidates are tried in price order, and the
-  first one that passes Filter is ordered.
+  first one that passes Filter is ordered (`karpenter-pure` excepted).
 - **CRDs in our own API groups** (`*.sda.x-k8s.io`) for speed. Built-in types
   would come later.
 
 ## Capacity models
 
-The provider publishes either model from the same config, and both give the
-scheduler the same candidates (`TestModelsAreEquivalent` compares them field
-by field). `CAPACITY_MODEL` selects one.
+The provider publishes either model from the same config. `CAPACITY_MODEL`
+selects one.
 
 | | Expanded (`expanded.sda.x-k8s.io`) | Factorized (`factorized.sda.x-k8s.io`) |
 |---|---|---|
-| Objects | `InstanceType` (`eit`): one per pool and instance type, fully rendered: the type's labels and capacity, the pool template's labels and taints (kept apart), allocatable, and offerings (zone × capacity type → weight) | `InstanceType` (`fit`): hardware catalog shared by all pools: capacity, labels, and offerings (zone × capacity type → weight)<br>`CapacityPool` (`fcp`): requirements on instance type labels, zones and capacity types; template labels and taints; its status lists the allocatable of each instance type it can launch |
-| Same type in two pools | Two objects | One catalog entry; one `status.instanceTypes` entry per pool |
-| Price | Published per offering, copied into every pool's object | Published once per offering of the catalog entry |
-| Unavailability | `status.unavailable` per offering | `InstanceType.status.unavailable` per offering, `CapacityPool.status.unavailable` by requirements |
+| Objects | `Offering` (`off`): one per pool, instance type, zone and capacity type, named `<pool>.<type>.<zone>.<capacity type>`, fully rendered: the type's labels and capacity, the pool template's labels and taints, allocatable, weight | `InstanceType` (`fit`): hardware catalog shared by all pools: capacity, labels, and offerings (zone × capacity type → weight)<br>`CapacityPool` (`fcp`): requirements on instance type labels, zones and capacity types; template labels and taints; its status lists the allocatable of each instance type it can launch |
+| Same type in two pools | One object per zone and capacity type in each pool | One catalog entry; one `status.instanceTypes` entry per pool |
+| Search | `scheduler/pkg/karpentersolver`: Karpenter v1.14.1's solver mirrored and adapted to a flat list of offerings (`doc.go` lists what changed) | P1's scan over the `Catalog` of four lists (`candidates.go`) |
+| Unavailability | `status.unavailable` per Offering; the solver skips it until `until` | `InstanceType.status.unavailable`, `CapacityPool.status.unavailable`; not read yet |
 
-A pool offers an instance type only when the type is in the catalog, the
-pool's requirements select it, and the pool's status lists its allocatable.
-Narrowing the requirements therefore takes effect at once; widening them, once
-the provider publishes the allocatable of the new types. Nobody writes
-`unavailable` yet, and the scheduler doesn't read it yet.
+For the demo config (3 instance types, 5 pools), expanded publishes 18
+Offerings and factorized 8 objects. `provider/config/burst.yaml` (22 sizes,
+4 zones, 2 capacity types, 10 pools) is 1,760 Offerings;
+`burst-10xbroad.yaml` (968 types) is 77,440. The expanded publisher writes
+with 16 workers and 200 requests per second (`--kube-api-qps`,
+`--kube-api-burst`).
 
-The scheduler folds either model into the same four lists (instance types,
-places, offerings, pools; `Catalog` in `candidates.go`), which is what the
-index will work on. For the expanded model that only works because copies
-agree: a type and place must cost the same in every pool, and each object's
-offerings must be its type's offerings at the places its pool allows. The
-expanded source reports objects that break this instead of guessing.
+### Solvers of the expanded model
 
-For the demo config (3 instance types, 5 pools), expanded publishes 12 objects
-and factorized 8. Each additional pool adds one object per instance type to
-the expanded model, but a single `CapacityPool` to the factorized one.
+| | `karpenter-pure` | `karpenter-verified` (default) |
+|---|---|---|
+| Requirements | Node selector, the first required term, the heaviest preferred term (relaxed if nothing fits) | Strict; every alternative required term |
+| Pools | The first in name order that fits | All; the cheapest offering Filter accepts |
+| Filter | Never | On the offering the provider will launch, also when a pod joins |
+| DaemonSet overhead in the requests | Smallest over the survivors, as Karpenter | Largest, so any survivor has room |
+| Rules between pods | Refused: "pod-to-pod rules need the topology port" | Through Filter, with the claim's nominated pods only |
+
+A claim narrows while it is held, as in Karpenter. Once written, its
+requirements are immutable, so a pod joins only if it keeps every offering
+that has room; the creator then raises the requests with a merge patch. If
+the provider launched for an older generation and the node has no room for
+the late joiners, they leave, newest first, and the requests are lowered.
+
+### Plugin arguments
+
+| Argument | Default | `hack/run-local.sh` variable |
+|---|---|---|
+| `capacityModel` | `expanded` | `CAPACITY_MODEL` |
+| `solver` | `karpenter-verified` | `SOLVER` |
+| `preEnqueueGate` | `true` (both models) | `PRE_ENQUEUE_GATE` |
+| `holdIdle`, `holdMax` | `150ms`, `1.5s`; both zero write at once | `HOLD_IDLE`, `HOLD_MAX` |
+| `memo` | `false`: run the label test once per distinct label set within a check | `MEMO` |
 
 ## Limitations
 
 The prototype covers the happy path and a few edge cases. Known gaps, roughly
 by impact:
 
-- **No candidate index or pruning.** Every PostFilter call expands all
-  combinations of pool, instance type, zone and capacity type, copies them
-  and sorts them. Cheapest-first order and early exit keep Filter calls low,
-  but at NAP scale (about 1,000 instance types, many pools) the expansion
-  alone would dominate scheduling latency.
-- **The scheduler pins every choice in a NodeClaim.** The API lets
-  requirements list several zones or instance types, and the provider picks
-  the cheapest offering that satisfies them, but the scheduler still writes
-  one value per key, and packs pods only onto claims that pin one or were
-  resolved.
-- **Packing onto an in-flight claim doesn't raise its requests.** The claim
-  asks for room for the pod it was created for (and DaemonSets) only.
+- **No index.** The factorized scan expands every candidate per pod; the
+  expanded solver walks every offering of every claim and pool. P6's
+  benchmarks measure what that costs.
+- **Factorized keeps P1's behaviour:** claims pin one value per key, are
+  written inside the scheduling cycle, and packing onto one doesn't raise its
+  requests.
+- **`karpenter-verified` verifies one offering per claim**, the one the
+  provider launches first; Karpenter's topology code (spread, pod affinity
+  across unlaunched claims) isn't ported.
 - **Allocatable is static.** It comes from the provider config, with no
   learning from real nodes and no violation detection. If every node falls
   short, each retry orders another node of the same type without bound (S6).
 - **Packing is per pod, in queue order.** That favors small nodes, and there's
   no batching or re-packing of pending claims.
-- **Scheduling-path cost isn't optimized.** Pods waiting for a claim are
-  retried on cluster events, and claims are created synchronously inside the
-  scheduling cycle.
 - **New capacity doesn't requeue pending pods.** A pool or instance type that
   appears after a pod was found unschedulable is seen only on the pod's next
   retry.
@@ -129,7 +147,9 @@ by impact:
   precompute state over existing nodes (topology spread, inter-pod affinity)
   handle virtual nodes on a best-effort basis. Volume attach limits aren't
   modeled, and pods with resource claims (DRA) are rejected.
-- **Not modeled at all:** availability and stockouts (the API fields exist), priorities, NAP-style
+- **Held claims are lost on a scheduler restart**; their pods plan again.
+  Written claims are rebuilt from the API.
+- **Not modeled at all:** stock-outs (nothing writes `unavailable`), pool priorities, NAP-style
   generative pools, config variants, CapacityQuota, CapacityBuffer,
   scale-down, and claim cancellation. Only one scheduler instance is
   supported.
@@ -152,11 +172,12 @@ by impact:
 | Path | What |
 |---|---|
 | `api/sda/v1alpha1` | `NodeClaim` (shared by all capacity models), well-known labels, requirement helpers |
-| `api/expanded/v1alpha1` | Expanded capacity model |
+| `api/expanded/v1alpha1` | Expanded capacity model (`Offering`) |
 | `api/factorized/v1alpha1` | Factorized capacity model |
 | `pkg/client` | Generated clientset, listers and informers (`make generate`) |
 | `config/crd` | Generated CRDs |
-| `scheduler/` | kube-scheduler v1.37 with the `PotentialCapacity` PostFilter plugin |
+| `scheduler/` | kube-scheduler v1.37 with the `PotentialCapacity` PostFilter and PreEnqueue plugin |
+| `scheduler/pkg/karpentersolver` | Karpenter's solver, mirrored and adapted to Offerings |
 | `provider/` | kwok provider: publishes capacity from `provider/config/demo.yaml` and turns claims into kwok nodes |
 | `hack/` | Codegen, local cluster, local processes, demo scenarios |
 
@@ -184,7 +205,7 @@ are in `.dev/logs`. To look around:
 
 ```sh
 export KUBECONFIG=$PWD/.dev/kubeconfig
-kubectl get eit           # expanded model
+kubectl get off           # expanded model
 kubectl get fit,fcp       # factorized model: catalog, pools
 kubectl get nodeclaims,nodes
 kubectl -n sda-demo get pods -o wide
@@ -192,9 +213,41 @@ kubectl -n sda-demo get pods -o wide
 
 Set `SDA_OFFLINE=1` to build from the local Go module cache without network access.
 
+## Benchmarks
+
+In process (P6), skipped unless `SDA_BENCH=1`; `SDA_BENCH_MAX_GIB` (default
+16) skips catalogs whose estimated memory is larger:
+
+```sh
+SDA_BENCH=1 go test -run 'TestBench' -v -timeout 2h ./scheduler/pkg/potentialcapacity/
+```
+
+`TestBenchFootprint` (objects, JSON, decoded heap), `TestBenchCatalog` (the
+solver's catalog: build, one Offering event, one DaemonSet event),
+`TestBenchSearch` (the 17 test pods under `karpenter-pure`,
+`karpenter-verified` with and without `memo`, and P1's scan) and
+`TestBenchBurst` (4, 30 and 2,000 pods). `TestKarpenterVerifiedCostsWhatScanFinds`
+runs by default: on random catalogs, with the real Filter plugins,
+`karpenter-verified` orders a node at the scan's price.
+
+On kind + kwok, `hack/burst.sh` runs a Deployment of `PODS` (default 2,000)
+pods of 500m CPU and 1Gi against `CATALOG` (default
+`provider/config/burst.yaml`) with 10 full nodes, and writes the time to the
+first and last NodeClaim and the last bound pod, the claims and their types,
+scheduling attempts per pod, process memory and API writes to
+`hack/out/burst-<model>-<solver>-gate-<on|off>-<pods>.md`:
+
+```sh
+SOLVER=karpenter-verified PRE_ENQUEUE_GATE=true hack/burst.sh
+SOLVER=karpenter-pure PRE_ENQUEUE_GATE=false PODS=30 hack/burst.sh
+```
+
 ## Scenarios (`hack/demo.sh`)
 
-All of them pass with either capacity model.
+They run under `CAPACITY_MODEL=factorized` and `CAPACITY_MODEL=expanded`
+(`SOLVER=karpenter-verified` or `karpenter-pure`, set for `hack/run-local.sh`).
+Instance types are checked as the provider resolved them: an expanded claim
+lists every type that still fits its pods.
 
 | | Scenario | Expected |
 |---|---|---|

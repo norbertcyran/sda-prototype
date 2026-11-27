@@ -1,13 +1,22 @@
-# Template: hack/run-local.sh fills in __KUBECONFIG__ and __CAPACITY_MODEL__.
+# Template: hack/run-local.sh fills in the __PLACEHOLDERS__.
 apiVersion: kubescheduler.config.k8s.io/v1
 kind: KubeSchedulerConfiguration
 clientConnection:
   kubeconfig: __KUBECONFIG__
+  # The defaults (50 QPS, burst 100) make status writes for a burst of
+  # thousands of pods wait on the client's rate limiter.
+  qps: __KUBE_API_QPS__
+  burst: __KUBE_API_BURST__
 leaderElection:
   leaderElect: false
 profiles:
 - schedulerName: sda-scheduler
   plugins:
+    preEnqueue:
+      enabled:
+      # Keeps pods waiting for a claim's node out of the queue; the
+      # preEnqueueGate argument turns it off.
+      - name: PotentialCapacity
     postFilter:
       enabled:
       # Appended after the default DefaultPreemption, so preemption is tried
@@ -17,3 +26,8 @@ profiles:
   - name: PotentialCapacity
     args:
       capacityModel: __CAPACITY_MODEL__
+      solver: __SOLVER__
+      preEnqueueGate: __PRE_ENQUEUE_GATE__
+      holdIdle: __HOLD_IDLE__
+      holdMax: __HOLD_MAX__
+      memo: __MEMO__

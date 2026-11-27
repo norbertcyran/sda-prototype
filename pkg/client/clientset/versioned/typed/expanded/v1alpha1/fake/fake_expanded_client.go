@@ -28,8 +28,8 @@ type FakeExpandedV1alpha1 struct {
 	*testing.Fake
 }
 
-func (c *FakeExpandedV1alpha1) InstanceTypes() v1alpha1.InstanceTypeInterface {
-	return newFakeInstanceTypes(c)
+func (c *FakeExpandedV1alpha1) Offerings() v1alpha1.OfferingInterface {
+	return newFakeOfferings(c)
 }
 
 // RESTClient returns a RESTClient that is used to communicate

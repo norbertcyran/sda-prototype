@@ -70,9 +70,21 @@ claim_field() {
   kubectl get nodeclaim "$1" -o jsonpath="{.$2}"
 }
 
-# claim_type NAME prints the instance types a NodeClaim's requirements allow.
-# The scheduler pins one.
+# claim_type NAME prints the instance type the provider launched for a
+# NodeClaim, waiting until it has. Under the expanded model a claim lists every
+# instance type that still fits its pods; the provider launches the cheapest.
 claim_type() {
+  local type="" deadline=$((SECONDS + 60))
+  until [[ -n "${type}" ]]; do
+    ((SECONDS < deadline)) || die "NodeClaim $1 wasn't resolved"
+    type="$(kubectl get nodeclaim "$1" -o jsonpath='{.status.resolved.instanceType}')"
+    [[ -n "${type}" ]] || sleep 1
+  done
+  echo "${type}"
+}
+
+# claim_types NAME prints the instance types a NodeClaim's requirements allow.
+claim_types() {
   kubectl get nodeclaim "$1" -o jsonpath='{.spec.requirements[?(@.key=="node.kubernetes.io/instance-type")].values[*]}'
 }
 
@@ -102,7 +114,12 @@ advertised_allocatable() {
   local pool="$1" type="$2" resource="${3:+.$3}"
   case "${CAPACITY_MODEL}" in
     expanded)
-      kubectl get instancetypes.expanded.sda.x-k8s.io "${pool}.${type}" -o jsonpath="{.spec.allocatable${resource}}"
+      # Every offering of a type in a pool has the same allocatable.
+      local offering
+      offering="$(kubectl get offerings.expanded.sda.x-k8s.io -l "sda.x-k8s.io/pool=${pool}" \
+        -o jsonpath="{range .items[?(@.spec.instanceType==\"${type}\")]}{.metadata.name}{\"\\n\"}{end}" | sed -n 1p)"
+      [[ -n "${offering}" ]] || die "no Offering of ${type} in pool ${pool}"
+      kubectl get offerings.expanded.sda.x-k8s.io "${offering}" -o jsonpath="{.spec.allocatable${resource}}"
       ;;
     factorized)
       kubectl get capacitypools.factorized.sda.x-k8s.io "${pool}" \

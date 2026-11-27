@@ -51,8 +51,9 @@ const (
 	// Name is the plugin name used in the scheduler configuration.
 	Name = "PotentialCapacity"
 
-	// ModelExpanded selects the expanded capacity model: one InstanceType per
-	// (pool, instance type).
+	// ModelExpanded selects the expanded capacity model: one Offering per
+	// (pool, instance type, zone, capacity type), searched with Karpenter's
+	// solver.
 	ModelExpanded = "expanded"
 
 	// ModelFactorized selects the factorized capacity model: a catalog of
@@ -71,29 +72,78 @@ const (
 	cacheSyncTimeout = 30 * time.Second
 )
 
+// Solvers of the expanded model.
+const (
+	// SolverKarpenterVerified runs Karpenter's solver over every pool and
+	// confirms each choice with the real Filter plugins.
+	SolverKarpenterVerified = "karpenter-verified"
+	// SolverKarpenterPure runs Karpenter's solver as Karpenter does: first
+	// pool in name order, first required term, no Filter.
+	SolverKarpenterPure = "karpenter-pure"
+)
+
 // Args are the plugin arguments in the scheduler configuration.
 type Args struct {
 	// CapacityModel selects the representation of potential capacity:
 	// expanded or factorized. Default: expanded.
 	CapacityModel string `json:"capacityModel,omitempty"`
+	// Solver selects the expanded model's solver: karpenter-verified or
+	// karpenter-pure. Default: karpenter-verified.
+	Solver string `json:"solver,omitempty"`
+	// PreEnqueueGate keeps pods waiting for a claim's node out of the active
+	// queue until the node is ready. Default: true. Applies to both models.
+	PreEnqueueGate *bool `json:"preEnqueueGate,omitempty"`
+	// HoldIdle: a held claim is written once no pod joined it for this long.
+	// Default: 150ms. Expanded model only.
+	HoldIdle metav1.Duration `json:"holdIdle,omitempty"`
+	// HoldMax: a held claim is written at the latest this long after it was
+	// opened. Default: 1.5s. Both zero: claims are written at once.
+	HoldMax metav1.Duration `json:"holdMax,omitempty"`
+	// Memo runs the solver's label test once per distinct label set within a
+	// check instead of once per offering. Default: false.
+	Memo bool `json:"memo,omitempty"`
 }
 
-// PotentialCapacity is a PostFilter plugin. When a pod fits no existing node
-// and preemption didn't help, it nominates the pod to an in-flight NodeClaim
-// that has room for it, or creates a NodeClaim for the cheapest potential node
-// the pod fits. The pod binds once the provider creates the node, which has the
-// claim's name.
+func defaultArgs() Args {
+	return Args{
+		CapacityModel: ModelExpanded,
+		Solver:        SolverKarpenterVerified,
+		HoldIdle:      metav1.Duration{Duration: 150 * time.Millisecond},
+		HoldMax:       metav1.Duration{Duration: 1500 * time.Millisecond},
+	}
+}
+
+// gate reports whether the PreEnqueue gate is on.
+func (a *Args) gate() bool {
+	return a.PreEnqueueGate == nil || *a.PreEnqueueGate
+}
+
+// PotentialCapacity is a PostFilter and PreEnqueue plugin. When a pod fits no
+// existing node and preemption didn't help, it plans the pod on a claim for a
+// node that doesn't exist yet: an unwritten or in-flight one with room, or a
+// new one. The pod binds once the provider creates the node, which has the
+// claim's name; until then the PreEnqueue gate keeps it out of the queue.
 type PotentialCapacity struct {
 	handle     fwk.Handle
-	source     CandidateSource
+	args       Args
+	planner    planner
+	inflight   *store
+	source     CandidateSource // factorized model only
 	claims     sdalisters.NodeClaimLister
 	client     versioned.Interface
 	pods       corelisters.PodLister
+	nodes      corelisters.NodeLister
 	daemonSets daemonSetOverhead
 	assumed    *assumeCache
+	// karpenter is the expanded model's planner; nil under factorized.
+	karpenter *karpenterPlanner
 }
 
-var _ fwk.PostFilterPlugin = &PotentialCapacity{}
+var (
+	_ fwk.PostFilterPlugin  = &PotentialCapacity{}
+	_ fwk.PreEnqueuePlugin  = &PotentialCapacity{}
+	_ fwk.EnqueueExtensions = &PotentialCapacity{}
+)
 
 // Name returns the plugin name.
 func (pl *PotentialCapacity) Name() string {
@@ -102,7 +152,7 @@ func (pl *PotentialCapacity) Name() string {
 
 // New creates the plugin. Register it with app.WithPlugin(Name, New).
 func New(ctx context.Context, obj runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
-	args := Args{CapacityModel: ModelExpanded}
+	args := defaultArgs()
 	if err := frameworkruntime.DecodeInto(obj, &args); err != nil {
 		return nil, fmt.Errorf("decoding %s args: %w", Name, err)
 	}
@@ -116,40 +166,53 @@ func New(ctx context.Context, obj runtime.Object, h fwk.Handle) (fwk.Plugin, err
 	}
 	factory := sdainformers.NewSharedInformerFactoryWithOptions(client, 0, sdainformers.WithTransform(dropManagedFields))
 	claimInformer := factory.Sda().V1alpha1().NodeClaims()
+	logger := klog.FromContext(ctx)
 
-	var source CandidateSource
+	pl := &PotentialCapacity{
+		handle:     h,
+		args:       args,
+		inflight:   newStore(),
+		claims:     claimInformer.Lister(),
+		client:     client,
+		pods:       h.SharedInformerFactory().Core().V1().Pods().Lister(),
+		nodes:      h.SharedInformerFactory().Core().V1().Nodes().Lister(),
+		daemonSets: daemonSetOverhead{daemonSets: h.SharedInformerFactory().Apps().V1().DaemonSets().Lister()},
+		assumed:    newAssumeCache(assumeTTL),
+	}
 	switch args.CapacityModel {
 	case ModelExpanded:
-		source = &expandedSource{instanceTypes: factory.Expanded().V1alpha1().InstanceTypes().Lister()}
+		if args.Solver != SolverKarpenterVerified && args.Solver != SolverKarpenterPure {
+			return nil, fmt.Errorf("unknown solver %q, supported: %q, %q", args.Solver, SolverKarpenterVerified, SolverKarpenterPure)
+		}
+		pl.karpenter = newKarpenterPlanner(pl, args.Solver == SolverKarpenterVerified, args.Memo)
+		pl.planner = pl.karpenter
+		if err := pl.karpenter.watch(factory.Expanded().V1alpha1().Offerings().Informer(), h.SharedInformerFactory().Apps().V1().DaemonSets().Informer()); err != nil {
+			return nil, err
+		}
 	case ModelFactorized:
 		informers := factory.Factorized().V1alpha1()
-		source = &factorizedSource{
+		pl.source = &factorizedSource{
 			instanceTypes: informers.InstanceTypes().Lister(),
 			pools:         informers.CapacityPools().Lister(),
 		}
+		pl.planner = &scanPlanner{pl: pl}
 	default:
 		return nil, fmt.Errorf("unknown capacityModel %q, supported: %q, %q", args.CapacityModel, ModelExpanded, ModelFactorized)
 	}
 
-	pl := &PotentialCapacity{
-		handle:     h,
-		source:     source,
-		claims:     claimInformer.Lister(),
-		client:     client,
-		pods:       h.SharedInformerFactory().Core().V1().Pods().Lister(),
-		daemonSets: daemonSetOverhead{daemonSets: h.SharedInformerFactory().Apps().V1().DaemonSets().Lister()},
-		assumed:    newAssumeCache(assumeTTL),
-	}
-	logger := klog.FromContext(ctx)
 	if _, err := claimInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
 			if claim, ok := obj.(*sdav1alpha1.NodeClaim); ok {
 				pl.assumed.forget(claim.Name)
+				pl.onClaimUpdate(logger, claim)
 			}
 		},
 		UpdateFunc: func(_, obj interface{}) {
-			if claim, ok := obj.(*sdav1alpha1.NodeClaim); ok && claim.Status.Phase == sdav1alpha1.NodeClaimFailed {
-				pl.activateNominatedPods(logger, claim.Name)
+			if claim, ok := obj.(*sdav1alpha1.NodeClaim); ok {
+				pl.onClaimUpdate(logger, claim)
+				if claim.Status.Phase == sdav1alpha1.NodeClaimFailed {
+					pl.activateNominatedPods(logger, claim.Name)
+				}
 			}
 		},
 		DeleteFunc: func(obj interface{}) {
@@ -158,6 +221,8 @@ func New(ctx context.Context, obj runtime.Object, h fwk.Handle) (fwk.Plugin, err
 			}
 			if claim, ok := obj.(*sdav1alpha1.NodeClaim); ok {
 				pl.assumed.forget(claim.Name)
+				// The store's pods may not carry the nomination yet.
+				pl.activate(logger, pl.dropClaim(claim.Name))
 				pl.activateNominatedPods(logger, claim.Name)
 			}
 		},
@@ -180,6 +245,23 @@ func New(ctx context.Context, obj runtime.Object, h fwk.Handle) (fwk.Plugin, err
 	}); err != nil {
 		return nil, fmt.Errorf("watching nodes: %w", err)
 	}
+	if _, err := h.SharedInformerFactory().Core().V1().Pods().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+		UpdateFunc: func(_, obj interface{}) {
+			if pod, ok := obj.(*v1.Pod); ok && pod.Spec.NodeName != "" {
+				pl.onPodGone(pod)
+			}
+		},
+		DeleteFunc: func(obj interface{}) {
+			if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+				obj = tombstone.Obj
+			}
+			if pod, ok := obj.(*v1.Pod); ok {
+				pl.onPodGone(pod)
+			}
+		},
+	}); err != nil {
+		return nil, fmt.Errorf("watching pods: %w", err)
+	}
 
 	// The scheduler starts its own informer factory, but not ours.
 	factory.Start(ctx.Done())
@@ -190,7 +272,50 @@ func New(ctx context.Context, obj runtime.Object, h fwk.Handle) (fwk.Plugin, err
 			return nil, fmt.Errorf("%v informer didn't sync within %v; are the CRDs installed?", informerType, cacheSyncTimeout)
 		}
 	}
+	if pl.karpenter != nil {
+		pl.karpenter.restore(logger)
+		go pl.karpenter.runCreator(ctx)
+	}
 	return pl, nil
+}
+
+// onClaimUpdate passes a NodeClaim's update to the planner's store.
+func (pl *PotentialCapacity) onClaimUpdate(logger klog.Logger, claim *sdav1alpha1.NodeClaim) {
+	if pl.karpenter == nil {
+		return
+	}
+	if released := pl.karpenter.onClaimUpdate(logger, claim); len(released) > 0 {
+		pl.activate(logger, released)
+	}
+}
+
+// dropClaim forgets a deleted claim and returns its pods, to be activated.
+func (pl *PotentialCapacity) dropClaim(name string) []*v1.Pod {
+	pl.inflight.mu.Lock()
+	defer pl.inflight.mu.Unlock()
+	return pl.inflight.drop(name)
+}
+
+// onPodGone removes a pod that was deleted or bound from its claim.
+func (pl *PotentialCapacity) onPodGone(pod *v1.Pod) {
+	if pl.inflight.claimName(pod.UID) == "" {
+		return
+	}
+	pl.inflight.mu.Lock()
+	defer pl.inflight.mu.Unlock()
+	pl.inflight.releasePod(pod.UID, time.Now())
+}
+
+// activate moves pods to the active queue. Never call it with the store's
+// lock held.
+func (pl *PotentialCapacity) activate(logger klog.Logger, pods []*v1.Pod) {
+	toActivate := make(map[string]*v1.Pod, len(pods))
+	for _, pod := range pods {
+		toActivate[pod.Namespace+"/"+pod.Name] = pod
+	}
+	if len(toActivate) > 0 {
+		pl.handle.Activate(logger, toActivate)
+	}
 }
 
 // dropManagedFields keeps managedFields out of the informer cache. They're
@@ -205,7 +330,6 @@ func dropManagedFields(obj interface{}) (interface{}, error) {
 
 // PostFilter runs after the pod failed to fit any existing node.
 func (pl *PotentialCapacity) PostFilter(ctx context.Context, state fwk.CycleState, pod *v1.Pod, _ fwk.NodeToStatusReader) (*fwk.PostFilterResult, *fwk.Status) {
-	logger := klog.FromContext(ctx)
 	if pod.Spec.NodeName != "" {
 		// A bound pod with a deferred resize is scheduled only to preempt pods
 		// on its own node; a new node can't help it.
@@ -217,60 +341,51 @@ func (pl *PotentialCapacity) PostFilter(ctx context.Context, state fwk.CycleStat
 	if pinnedToNodes(pod) {
 		return nil, fwk.NewStatus(fwk.Unschedulable, "pods pinned to nodes by name don't get new capacity")
 	}
+
+	// A pod planned on a claim whose node isn't ready yet keeps waiting for
+	// it. The nomination has to be returned again because DefaultPreemption,
+	// which runs first, clears it. If the node is ready and the pod is here
+	// anyway, Filter rejected the real node (e.g. it came up smaller than
+	// promised): the pod leaves the claim and plans again.
+	name, known, err := pl.claimOf(pod)
+	if err != nil {
+		return nil, fwk.AsStatus(err)
+	}
+	if known {
+		if !pl.nodeReadyInCycle(name) {
+			return nominate(name), fwk.NewStatus(fwk.Unschedulable, fmt.Sprintf("waiting for NodeClaim %s", name))
+		}
+		pl.inflight.mu.Lock()
+		pl.inflight.releasePod(pod.UID, time.Now())
+		pl.inflight.mu.Unlock()
+	}
+
+	name, status := pl.planner.plan(ctx, state, pod)
+	if name == "" {
+		return nil, status
+	}
+	return nominate(name), status
+}
+
+// claimOf returns the claim a pod is planned on, if it may still produce a
+// node: the store's claim for the pod, or else the claim the pod is nominated
+// to.
+func (pl *PotentialCapacity) claimOf(pod *v1.Pod) (name string, known bool, err error) {
+	pl.inflight.mu.Lock()
+	name, r := pl.inflight.claimOf(pod.UID)
+	pl.inflight.mu.Unlock()
+	if r != nil {
+		return name, true, nil
+	}
+	name = pod.Status.NominatedNodeName
+	if name == "" {
+		return "", false, nil
+	}
 	claims, err := pl.liveClaims()
 	if err != nil {
-		return nil, fwk.AsStatus(err)
+		return "", false, err
 	}
-
-	// A pod nominated to a claim whose node isn't ready yet keeps waiting for
-	// it. The nomination has to be returned again because DefaultPreemption,
-	// which runs first, clears it.
-	if name := pod.Status.NominatedNodeName; name != "" && containsClaim(claims, name) && !pl.nodeReadyInCycle(name) {
-		return nominate(name), fwk.NewStatus(fwk.Unschedulable, fmt.Sprintf("waiting for NodeClaim %s", name))
-	}
-
-	catalog, err := pl.source.Catalog()
-	if err != nil {
-		return nil, fwk.AsStatus(err)
-	}
-
-	// Pack the pod onto an in-flight claim with room for it. Pods already
-	// nominated to the claim are added by RunFilterPluginsWithNominatedPods.
-	for _, claim := range claims {
-		if pl.nodeReadyInCycle(claim.Name) {
-			continue // Regular filtering already evaluated the claim's node.
-		}
-		instanceType, zone, capacityType, ok := claimOffering(claim)
-		if !ok {
-			logger.V(2).Info("Skipping NodeClaim that leaves its offering open; packing onto it isn't supported yet", "nodeClaim", claim.Name)
-			continue
-		}
-		c := catalog.Lookup(claim.Spec.Pool, instanceType, zone, capacityType)
-		if c == nil || !pl.fits(ctx, state, pod, claim.Name, c) {
-			continue
-		}
-		logger.V(2).Info("Nominating pod to in-flight NodeClaim", "pod", klog.KObj(pod), "nodeClaim", claim.Name, "candidate", c.String())
-		return nominate(claim.Name), fwk.NewStatus(fwk.Unschedulable, fmt.Sprintf("nominated to in-flight NodeClaim %s", claim.Name))
-	}
-
-	// Otherwise order the cheapest potential node the pod fits.
-	candidates := catalog.Candidates()
-	requests := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{})
-	for _, c := range candidates {
-		// Cheap check before building a node; Filter does the exact one,
-		// including DaemonSet pods.
-		if !fitsAllocatable(requests, c.Allocatable) || !pl.fits(ctx, state, pod, virtualNodeName(c), c) {
-			continue
-		}
-		claim, err := pl.createClaim(ctx, pod, c)
-		if err != nil {
-			return nil, fwk.AsStatus(fmt.Errorf("creating NodeClaim for %s: %w", c, err))
-		}
-		logger.V(2).Info("Created NodeClaim", "pod", klog.KObj(pod), "nodeClaim", claim.Name, "candidate", c.String(), "price", c.Price)
-		pl.handle.EventRecorder().Eventf(pod, nil, v1.EventTypeNormal, "NodeClaimCreated", "Scheduling", "Created NodeClaim %s for %s", claim.Name, c)
-		return nominate(claim.Name), fwk.NewStatus(fwk.Unschedulable, fmt.Sprintf("created NodeClaim %s for %s", claim.Name, c))
-	}
-	return nil, fwk.NewStatus(fwk.Unschedulable, fmt.Sprintf("no potential node fits the pod (%d candidates)", len(candidates)))
+	return name, containsClaim(claims, name), nil
 }
 
 // claimOffering returns the instance type, zone and capacity type of a claim:
@@ -425,6 +540,11 @@ func (pl *PotentialCapacity) onClaimNodeReady(logger klog.Logger, node *v1.Node)
 	if _, err := pl.claims.Get(node.Name); err != nil {
 		return // Not a claim's node.
 	}
+	// The node is real now; regular filtering takes over from the store.
+	pl.inflight.mu.Lock()
+	pods := pl.inflight.drop(node.Name)
+	pl.inflight.mu.Unlock()
+	pl.activate(logger, pods)
 	pl.activateNominatedPods(logger, node.Name)
 }
 

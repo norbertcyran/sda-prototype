@@ -24,26 +24,24 @@ import (
 	gentype "k8s.io/client-go/gentype"
 )
 
-// fakeInstanceTypes implements InstanceTypeInterface
-type fakeInstanceTypes struct {
-	*gentype.FakeClientWithList[*v1alpha1.InstanceType, *v1alpha1.InstanceTypeList]
+// fakeOfferings implements OfferingInterface
+type fakeOfferings struct {
+	*gentype.FakeClientWithList[*v1alpha1.Offering, *v1alpha1.OfferingList]
 	Fake *FakeExpandedV1alpha1
 }
 
-func newFakeInstanceTypes(fake *FakeExpandedV1alpha1) expandedv1alpha1.InstanceTypeInterface {
-	return &fakeInstanceTypes{
-		gentype.NewFakeClientWithList[*v1alpha1.InstanceType, *v1alpha1.InstanceTypeList](
+func newFakeOfferings(fake *FakeExpandedV1alpha1) expandedv1alpha1.OfferingInterface {
+	return &fakeOfferings{
+		gentype.NewFakeClientWithList[*v1alpha1.Offering, *v1alpha1.OfferingList](
 			fake.Fake,
 			"",
-			v1alpha1.SchemeGroupVersion.WithResource("instancetypes"),
-			v1alpha1.SchemeGroupVersion.WithKind("InstanceType"),
-			func() *v1alpha1.InstanceType { return &v1alpha1.InstanceType{} },
-			func() *v1alpha1.InstanceTypeList { return &v1alpha1.InstanceTypeList{} },
-			func(dst, src *v1alpha1.InstanceTypeList) { dst.ListMeta = src.ListMeta },
-			func(list *v1alpha1.InstanceTypeList) []*v1alpha1.InstanceType {
-				return gentype.ToPointerSlice(list.Items)
-			},
-			func(list *v1alpha1.InstanceTypeList, items []*v1alpha1.InstanceType) {
+			v1alpha1.SchemeGroupVersion.WithResource("offerings"),
+			v1alpha1.SchemeGroupVersion.WithKind("Offering"),
+			func() *v1alpha1.Offering { return &v1alpha1.Offering{} },
+			func() *v1alpha1.OfferingList { return &v1alpha1.OfferingList{} },
+			func(dst, src *v1alpha1.OfferingList) { dst.ListMeta = src.ListMeta },
+			func(list *v1alpha1.OfferingList) []*v1alpha1.Offering { return gentype.ToPointerSlice(list.Items) },
+			func(list *v1alpha1.OfferingList, items []*v1alpha1.Offering) {
 				list.Items = gentype.FromPointerSlice(items)
 			},
 		),

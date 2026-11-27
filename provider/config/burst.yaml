@@ -1,0 +1,100 @@
+# Burst catalog for hack/burst.sh: one family of 22 sizes from 1 to 128 CPU
+# (4 GiB of memory per CPU), 4 zones, on-demand and spot, 10 interchangeable
+# pools. Expanded publishes 22 x 4 x 2 x 10 = 1,760 Offerings.
+zones: [zone-a, zone-b, zone-c, zone-d]
+
+instanceTypes:
+- {name: c-1, cpu: "1", memory: 4Gi, price: 0.04}
+- {name: c-2, cpu: "2", memory: 8Gi, price: 0.08}
+- {name: c-4, cpu: "4", memory: 16Gi, price: 0.16}
+- {name: c-6, cpu: "6", memory: 24Gi, price: 0.24}
+- {name: c-8, cpu: "8", memory: 32Gi, price: 0.32}
+- {name: c-10, cpu: "10", memory: 40Gi, price: 0.4}
+- {name: c-12, cpu: "12", memory: 48Gi, price: 0.48}
+- {name: c-16, cpu: "16", memory: 64Gi, price: 0.64}
+- {name: c-20, cpu: "20", memory: 80Gi, price: 0.8}
+- {name: c-24, cpu: "24", memory: 96Gi, price: 0.96}
+- {name: c-28, cpu: "28", memory: 112Gi, price: 1.12}
+- {name: c-32, cpu: "32", memory: 128Gi, price: 1.28}
+- {name: c-36, cpu: "36", memory: 144Gi, price: 1.44}
+- {name: c-40, cpu: "40", memory: 160Gi, price: 1.6}
+- {name: c-44, cpu: "44", memory: 176Gi, price: 1.76}
+- {name: c-48, cpu: "48", memory: 192Gi, price: 1.92}
+- {name: c-56, cpu: "56", memory: 224Gi, price: 2.24}
+- {name: c-64, cpu: "64", memory: 256Gi, price: 2.56}
+- {name: c-72, cpu: "72", memory: 288Gi, price: 2.88}
+- {name: c-80, cpu: "80", memory: 320Gi, price: 3.2}
+- {name: c-96, cpu: "96", memory: 384Gi, price: 3.84}
+- {name: c-128, cpu: "128", memory: 512Gi, price: 5.12}
+
+pools:
+- name: pool-00
+  instanceTypes: [c-1, c-2, c-4, c-6, c-8, c-10, c-12, c-16, c-20, c-24, c-28, c-32, c-36, c-40, c-44, c-48, c-56, c-64, c-72, c-80, c-96, c-128]
+  capacityTypes:
+  - {name: on-demand, priceMultiplier: 1}
+  - {name: spot, priceMultiplier: 0.3}
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s
+- name: pool-01
+  instanceTypes: [c-1, c-2, c-4, c-6, c-8, c-10, c-12, c-16, c-20, c-24, c-28, c-32, c-36, c-40, c-44, c-48, c-56, c-64, c-72, c-80, c-96, c-128]
+  capacityTypes:
+  - {name: on-demand, priceMultiplier: 1}
+  - {name: spot, priceMultiplier: 0.3}
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s
+- name: pool-02
+  instanceTypes: [c-1, c-2, c-4, c-6, c-8, c-10, c-12, c-16, c-20, c-24, c-28, c-32, c-36, c-40, c-44, c-48, c-56, c-64, c-72, c-80, c-96, c-128]
+  capacityTypes:
+  - {name: on-demand, priceMultiplier: 1}
+  - {name: spot, priceMultiplier: 0.3}
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s
+- name: pool-03
+  instanceTypes: [c-1, c-2, c-4, c-6, c-8, c-10, c-12, c-16, c-20, c-24, c-28, c-32, c-36, c-40, c-44, c-48, c-56, c-64, c-72, c-80, c-96, c-128]
+  capacityTypes:
+  - {name: on-demand, priceMultiplier: 1}
+  - {name: spot, priceMultiplier: 0.3}
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s
+- name: pool-04
+  instanceTypes: [c-1, c-2, c-4, c-6, c-8, c-10, c-12, c-16, c-20, c-24, c-28, c-32, c-36, c-40, c-44, c-48, c-56, c-64, c-72, c-80, c-96, c-128]
+  capacityTypes:
+  - {name: on-demand, priceMultiplier: 1}
+  - {name: spot, priceMultiplier: 0.3}
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s
+- name: pool-05
+  instanceTypes: [c-1, c-2, c-4, c-6, c-8, c-10, c-12, c-16, c-20, c-24, c-28, c-32, c-36, c-40, c-44, c-48, c-56, c-64, c-72, c-80, c-96, c-128]
+  capacityTypes:
+  - {name: on-demand, priceMultiplier: 1}
+  - {name: spot, priceMultiplier: 0.3}
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s
+- name: pool-06
+  instanceTypes: [c-1, c-2, c-4, c-6, c-8, c-10, c-12, c-16, c-20, c-24, c-28, c-32, c-36, c-40, c-44, c-48, c-56, c-64, c-72, c-80, c-96, c-128]
+  capacityTypes:
+  - {name: on-demand, priceMultiplier: 1}
+  - {name: spot, priceMultiplier: 0.3}
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s
+- name: pool-07
+  instanceTypes: [c-1, c-2, c-4, c-6, c-8, c-10, c-12, c-16, c-20, c-24, c-28, c-32, c-36, c-40, c-44, c-48, c-56, c-64, c-72, c-80, c-96, c-128]
+  capacityTypes:
+  - {name: on-demand, priceMultiplier: 1}
+  - {name: spot, priceMultiplier: 0.3}
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s
+- name: pool-08
+  instanceTypes: [c-1, c-2, c-4, c-6, c-8, c-10, c-12, c-16, c-20, c-24, c-28, c-32, c-36, c-40, c-44, c-48, c-56, c-64, c-72, c-80, c-96, c-128]
+  capacityTypes:
+  - {name: on-demand, priceMultiplier: 1}
+  - {name: spot, priceMultiplier: 0.3}
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s
+- name: pool-09
+  instanceTypes: [c-1, c-2, c-4, c-6, c-8, c-10, c-12, c-16, c-20, c-24, c-28, c-32, c-36, c-40, c-44, c-48, c-56, c-64, c-72, c-80, c-96, c-128]
+  capacityTypes:
+  - {name: on-demand, priceMultiplier: 1}
+  - {name: spot, priceMultiplier: 0.3}
+  reserved: {cpu: 100m, memory: 512Mi}
+  provisioningDelay: 5s

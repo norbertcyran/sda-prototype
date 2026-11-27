@@ -18,6 +18,6 @@ limitations under the License.
 
 package v1alpha1
 
-// InstanceTypeListerExpansion allows custom methods to be added to
-// InstanceTypeLister.
-type InstanceTypeListerExpansion interface{}
+// OfferingListerExpansion allows custom methods to be added to
+// OfferingLister.
+type OfferingListerExpansion interface{}

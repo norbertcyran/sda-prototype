@@ -6,3 +6,6 @@
 
 # IDE state.
 /.idea/
+
+# hack/burst.sh results.
+/hack/out/

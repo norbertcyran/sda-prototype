@@ -18,6 +18,8 @@ package potentialcapacity
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	appslisters "k8s.io/client-go/listers/apps/v1"
 	corelisters "k8s.io/client-go/listers/core/v1"
 	clienttesting "k8s.io/client-go/testing"
@@ -40,9 +43,10 @@ import (
 	"k8s.io/kubernetes/pkg/scheduler/framework"
 
 	expandedv1alpha1 "example.com/sda-prototype/api/expanded/v1alpha1"
+	factorizedv1alpha1 "example.com/sda-prototype/api/factorized/v1alpha1"
 	sdav1alpha1 "example.com/sda-prototype/api/sda/v1alpha1"
 	"example.com/sda-prototype/pkg/client/clientset/versioned/fake"
-	expandedlisters "example.com/sda-prototype/pkg/client/listers/expanded/v1alpha1"
+	factorizedlisters "example.com/sda-prototype/pkg/client/listers/factorized/v1alpha1"
 	sdalisters "example.com/sda-prototype/pkg/client/listers/sda/v1alpha1"
 )
 
@@ -56,6 +60,8 @@ type fakeHandle struct {
 	activated []string
 	// snapshot is the scheduling cycle's view of the nodes.
 	snapshot fwk.SharedLister
+	// filterHook, if set, runs at the start of every Filter call.
+	filterHook func()
 }
 
 func (h *fakeHandle) EventRecorder() events.EventRecorderLogger {
@@ -73,6 +79,9 @@ func (h *fakeHandle) Activate(_ klog.Logger, pods map[string]*v1.Pod) {
 }
 
 func (h *fakeHandle) RunFilterPluginsWithNominatedPods(_ context.Context, _ fwk.CycleState, pod *v1.Pod, info fwk.NodeInfo) *fwk.Status {
+	if h.filterHook != nil {
+		h.filterHook()
+	}
 	node := info.Node()
 	for _, taint := range node.Spec.Taints {
 		if taint.Effect == v1.TaintEffectNoSchedule && !tolerates(pod, taint) {
@@ -117,8 +126,10 @@ func addRequests(total v1.ResourceList, pod *v1.Pod) {
 	}
 }
 
+// fixture describes a plugin under test. Potential capacity is given as
+// expanded Offerings, which the factorized model is built from for P1's scan.
 type fixture struct {
-	instanceTypes []*expandedv1alpha1.InstanceType
+	instanceTypes []*expandedv1alpha1.Offering
 	claims        []*sdav1alpha1.NodeClaim
 	// nodes are the nodes in the scheduling cycle's snapshot.
 	nodes      []*v1.Node
@@ -129,24 +140,82 @@ type fixture struct {
 
 func (f fixture) plugin(t *testing.T) (*PotentialCapacity, *fake.Clientset) {
 	t.Helper()
-	itIndexer := indexerWith(t, f.instanceTypes)
+	its, pools := factorizedFrom(f.instanceTypes)
 	claimIndexer := indexerWith(t, f.claims)
 	podIndexer := indexerWith(t, f.pods)
 	dsIndexer := indexerWith(t, f.daemonSets)
+	nodeIndexer := indexerWith(t, f.nodes)
 	client := fake.NewSimpleClientset()
-	return &PotentialCapacity{
+	pl := &PotentialCapacity{
 		handle: &fakeHandle{
 			nominated: f.nominated,
 			recorder:  events.NewFakeRecorder(100),
 			snapshot:  internalcache.NewSnapshot(nil, f.nodes),
 		},
-		source:     &expandedSource{instanceTypes: expandedlisters.NewInstanceTypeLister(itIndexer)},
+		args:     defaultArgs(),
+		inflight: newStore(),
+		source: &factorizedSource{
+			instanceTypes: factorizedlisters.NewInstanceTypeLister(indexerWith(t, its)),
+			pools:         factorizedlisters.NewCapacityPoolLister(indexerWith(t, pools)),
+		},
 		claims:     sdalisters.NewNodeClaimLister(claimIndexer),
 		client:     client,
 		pods:       corelisters.NewPodLister(podIndexer),
+		nodes:      corelisters.NewNodeLister(nodeIndexer),
 		daemonSets: daemonSetOverhead{daemonSets: appslisters.NewDaemonSetLister(dsIndexer)},
 		assumed:    newAssumeCache(time.Minute),
-	}, client
+	}
+	pl.planner = &scanPlanner{pl: pl}
+	return pl, client
+}
+
+// factorizedFrom builds the factorized model of the given Offerings: one
+// catalog entry per instance type with the offerings of every pool, and one
+// pool per pool that requires its own types and places.
+func factorizedFrom(offerings []*expandedv1alpha1.Offering) ([]*factorizedv1alpha1.InstanceType, []*factorizedv1alpha1.CapacityPool) {
+	types := map[string]*factorizedv1alpha1.InstanceType{}
+	pools := map[string]*factorizedv1alpha1.CapacityPool{}
+	poolValues := map[string]map[string]sets.Set[string]{} // pool -> key -> values
+	for _, o := range offerings {
+		spec := o.Spec
+		it, ok := types[spec.InstanceType]
+		if !ok {
+			it = &factorizedv1alpha1.InstanceType{
+				ObjectMeta: metav1.ObjectMeta{Name: spec.InstanceType},
+				Spec:       factorizedv1alpha1.InstanceTypeSpec{Capacity: spec.Capacity, Labels: spec.Labels},
+			}
+			types[spec.InstanceType] = it
+		}
+		if !slices.ContainsFunc(it.Spec.Offerings, func(fo factorizedv1alpha1.Offering) bool {
+			return fo.Zone == spec.Zone && fo.CapacityType == spec.CapacityType
+		}) {
+			it.Spec.Offerings = append(it.Spec.Offerings, factorizedv1alpha1.Offering{Zone: spec.Zone, CapacityType: spec.CapacityType, Weight: spec.Weight})
+		}
+		pool, ok := pools[spec.Pool]
+		if !ok {
+			pool = &factorizedv1alpha1.CapacityPool{
+				ObjectMeta: metav1.ObjectMeta{Name: spec.Pool},
+				Spec:       factorizedv1alpha1.CapacityPoolSpec{Template: factorizedv1alpha1.NodeTemplate{Labels: spec.Template.Labels, Taints: spec.Template.Taints}},
+			}
+			pools[spec.Pool] = pool
+			poolValues[spec.Pool] = map[string]sets.Set[string]{
+				v1.LabelInstanceTypeStable: sets.New[string](), v1.LabelTopologyZone: sets.New[string](), sdav1alpha1.LabelCapacityType: sets.New[string](),
+			}
+		}
+		values := poolValues[spec.Pool]
+		if !values[v1.LabelInstanceTypeStable].Has(spec.InstanceType) {
+			pool.Status.InstanceTypes = append(pool.Status.InstanceTypes, factorizedv1alpha1.PoolInstanceType{Name: spec.InstanceType, Allocatable: spec.Allocatable})
+		}
+		values[v1.LabelInstanceTypeStable].Insert(spec.InstanceType)
+		values[v1.LabelTopologyZone].Insert(spec.Zone)
+		values[sdav1alpha1.LabelCapacityType].Insert(spec.CapacityType)
+	}
+	for name, pool := range pools {
+		for _, key := range []string{v1.LabelInstanceTypeStable, v1.LabelTopologyZone, sdav1alpha1.LabelCapacityType} {
+			pool.Spec.Requirements = append(pool.Spec.Requirements, in(key, sets.List(poolValues[name][key])...))
+		}
+	}
+	return slices.Collect(maps.Values(types)), slices.Collect(maps.Values(pools))
 }
 
 func indexerWith[T runtime.Object](t *testing.T, objects []T) cache.Indexer {
@@ -160,9 +229,10 @@ func indexerWith[T runtime.Object](t *testing.T, objects []T) cache.Indexer {
 	return indexer
 }
 
-// instanceType returns an expanded InstanceType whose allocatable is capacity
-// minus 100m CPU, offered on-demand in zone-a at the given price.
-func instanceType(pool, name string, cpus int64, price string, taints ...v1.Taint) *expandedv1alpha1.InstanceType {
+// instanceType returns an Offering of an instance type in a pool whose
+// allocatable is capacity minus 100m CPU, on-demand in zone-a at the given
+// price.
+func instanceType(pool, name string, cpus int64, price string, taints ...v1.Taint) *expandedv1alpha1.Offering {
 	capacity := v1.ResourceList{
 		v1.ResourceCPU:    *resource.NewQuantity(cpus, resource.DecimalSI),
 		v1.ResourceMemory: resource.MustParse("16Gi"),
@@ -170,31 +240,38 @@ func instanceType(pool, name string, cpus int64, price string, taints ...v1.Tain
 	}
 	allocatable := capacity.DeepCopy()
 	allocatable[v1.ResourceCPU] = *resource.NewMilliQuantity(cpus*1000-100, resource.DecimalSI)
-	return &expandedv1alpha1.InstanceType{
-		ObjectMeta: metav1.ObjectMeta{Name: pool + "." + name},
-		Spec: expandedv1alpha1.InstanceTypeSpec{
-			Pool:         pool,
-			InstanceType: name,
-			Labels:       map[string]string{v1.LabelOSStable: "linux"},
-			Template:     expandedv1alpha1.NodeTemplate{Taints: taints},
-			Capacity:     capacity,
-			Allocatable:  allocatable,
-			Offerings:    []expandedv1alpha1.Offering{{Zone: "zone-a", CapacityType: "on-demand", Weight: price}},
+	return offeringObject(expandedv1alpha1.OfferingSpec{
+		Pool:         pool,
+		InstanceType: name,
+		Zone:         "zone-a",
+		CapacityType: "on-demand",
+		Labels:       map[string]string{v1.LabelOSStable: "linux", v1.LabelInstanceTypeStable: name},
+		Template:     expandedv1alpha1.NodeTemplate{Taints: taints},
+		Capacity:     capacity,
+		Allocatable:  allocatable,
+		Weight:       price,
+	})
+}
+
+func offeringObject(spec expandedv1alpha1.OfferingSpec) *expandedv1alpha1.Offering {
+	return &expandedv1alpha1.Offering{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   spec.Pool + "." + spec.InstanceType + "." + spec.Zone + "." + spec.CapacityType,
+			Labels: map[string]string{sdav1alpha1.LabelPool: spec.Pool},
 		},
+		Spec: spec,
 	}
 }
 
-// spot moves an InstanceType's offerings to the spot capacity type, which
-// lets it be cheaper than the same type on-demand in another pool.
-func spot(it *expandedv1alpha1.InstanceType) *expandedv1alpha1.InstanceType {
-	for i := range it.Spec.Offerings {
-		it.Spec.Offerings[i].CapacityType = "spot"
-	}
-	return it
+// spot moves an Offering to the spot capacity type, which lets it be cheaper
+// than the same type on-demand in another pool.
+func spot(o *expandedv1alpha1.Offering) *expandedv1alpha1.Offering {
+	o.Spec.CapacityType = "spot"
+	return offeringObject(o.Spec)
 }
 
-func generalPool() []*expandedv1alpha1.InstanceType {
-	return []*expandedv1alpha1.InstanceType{
+func generalPool() []*expandedv1alpha1.Offering {
+	return []*expandedv1alpha1.Offering{
 		instanceType("general", "s-8", 8, "0.4"),
 		instanceType("general", "s-2", 2, "0.1"),
 		instanceType("general", "s-4", 4, "0.2"),
@@ -692,7 +769,7 @@ func TestPostFilterClaimSpec(t *testing.T) {
 	batch := instanceType("batch", "s-4", 4, "0.06", batchTaint)
 	batch.Spec.Template.Labels = map[string]string{"workload": "batch"}
 	pl, client := fixture{
-		instanceTypes: []*expandedv1alpha1.InstanceType{batch},
+		instanceTypes: []*expandedv1alpha1.Offering{batch},
 		daemonSets:    []*appsv1.DaemonSet{daemonSet("overhead", "500m", nil)},
 	}.plugin(t)
 	pod := testPod("p", "1")

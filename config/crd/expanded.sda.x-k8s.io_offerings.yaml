@@ -4,16 +4,16 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.20.1
-  name: instancetypes.expanded.sda.x-k8s.io
+  name: offerings.expanded.sda.x-k8s.io
 spec:
   group: expanded.sda.x-k8s.io
   names:
-    kind: InstanceType
-    listKind: InstanceTypeList
-    plural: instancetypes
+    kind: Offering
+    listKind: OfferingList
+    plural: offerings
     shortNames:
-    - eit
-    singular: instancetype
+    - "off"
+    singular: offering
   scope: Cluster
   versions:
   - additionalPrinterColumns:
@@ -23,25 +23,28 @@ spec:
     - jsonPath: .spec.instanceType
       name: Type
       type: string
+    - jsonPath: .spec.zone
+      name: Zone
+      type: string
+    - jsonPath: .spec.capacityType
+      name: Capacity
+      type: string
+    - jsonPath: .spec.weight
+      name: Weight
+      type: string
     - jsonPath: .spec.allocatable.cpu
       name: CPU
       type: string
     - jsonPath: .spec.allocatable.memory
       name: Memory
       type: string
-    - jsonPath: .metadata.creationTimestamp
-      name: Age
-      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
         description: |-
-          InstanceType describes the nodes one pool can produce with one instance
-          type, fully rendered for that pool's node configuration. The same hardware
-          in two pools is two objects, because the node configuration (and therefore
-          allocatable) can differ per pool. The instance type's own labels and the
-          pool template's labels and taints are kept apart, so the scheduler can
-          tell what depends on the hardware from what depends on the pool.
+          Offering is one way to get a node: a pool, an instance type, a zone and a
+          capacity type, fully rendered. It is the only capacity object of the
+          expanded model.
         properties:
           apiVersion:
             description: |-
@@ -61,8 +64,9 @@ spec:
           metadata:
             type: object
           spec:
-            description: InstanceTypeSpec is everything the scheduler needs to build
-              a virtual node.
+            description: |-
+              OfferingSpec is everything the scheduler needs to build the node an
+              offering would produce.
             properties:
               allocatable:
                 additionalProperties:
@@ -71,10 +75,8 @@ spec:
                   - type: string
                   pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                   x-kubernetes-int-or-string: true
-                description: |-
-                  Allocatable is a lower bound on the node's allocatable resources under this
-                  pool's node configuration: every node the provider creates for this entry
-                  has at least this much.
+                description: Allocatable is a lower bound on what a node of this offering
+                  delivers.
                 type: object
               capacity:
                 additionalProperties:
@@ -85,62 +87,38 @@ spec:
                   x-kubernetes-int-or-string: true
                 description: Capacity is the node's capacity.
                 type: object
+              capacityType:
+                description: CapacityType matches sda.x-k8s.io/capacity-type, e.g.
+                  on-demand or spot.
+                maxLength: 60
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
               instanceType:
-                description: InstanceType is the provider's instance type name.
+                description: |-
+                  InstanceType is the provider's instance type name. It may contain dots
+                  (m5.large); the other three parts of the name may not.
+                maxLength: 60
                 minLength: 1
                 type: string
               labels:
                 additionalProperties:
                   type: string
                 description: |-
-                  Labels are the labels every node of this instance type carries in any
-                  pool, e.g. node.kubernetes.io/instance-type and kubernetes.io/arch.
+                  Labels are the labels every node of the instance type carries, including
+                  node.kubernetes.io/instance-type. Zone, capacity type and pool are not
+                  repeated here; the fields above are their source.
                 type: object
-              offerings:
-                description: |-
-                  Offerings are the zone and capacity type combinations this entry can be
-                  provisioned in, each with its cost weight.
-                items:
-                  description: |-
-                    Offering is one orderable combination of zone and capacity type, with its
-                    cost weight.
-                  properties:
-                    capacityType:
-                      description: |-
-                        CapacityType is the capacity type, e.g. on-demand or spot, matching
-                        sda.x-k8s.io/capacity-type.
-                      minLength: 1
-                      type: string
-                    weight:
-                      description: |-
-                        Weight is the cost of a node of this entry here, as a decimal string;
-                        lower is cheaper. Units are arbitrary but must be the same across all
-                        offerings.
-                      pattern: ^[0-9]+(\.[0-9]+)?$
-                      type: string
-                    zone:
-                      description: Zone is the zone, matching topology.kubernetes.io/zone.
-                      minLength: 1
-                      type: string
-                  required:
-                  - capacityType
-                  - weight
-                  - zone
-                  type: object
-                minItems: 1
-                type: array
-                x-kubernetes-list-map-keys:
-                - zone
-                - capacityType
-                x-kubernetes-list-type: map
               pool:
-                description: Pool is the capacity pool this entry belongs to.
+                description: Pool is the capacity pool the offering belongs to.
+                maxLength: 60
                 minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
               template:
                 description: |-
-                  Template holds what every node of the pool carries, whatever its
-                  instance type, zone and capacity type.
+                  Template is what every node of the pool carries: static labels and
+                  steady-state taints.
                 properties:
                   labels:
                     additionalProperties:
@@ -178,50 +156,59 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                 type: object
+              weight:
+                description: |-
+                  Weight orders offerings, lower first; the price by default. A decimal
+                  string; units are arbitrary but must be the same across offerings.
+                pattern: ^[0-9]+(\.[0-9]+)?$
+                type: string
+              zone:
+                description: Zone matches topology.kubernetes.io/zone.
+                maxLength: 60
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
             required:
             - allocatable
             - capacity
+            - capacityType
             - instanceType
-            - offerings
             - pool
+            - weight
+            - zone
             type: object
+            x-kubernetes-validations:
+            - message: pool, instanceType, zone and capacityType are immutable
+              rule: self.pool == oldSelf.pool && self.instanceType == oldSelf.instanceType
+                && self.zone == oldSelf.zone && self.capacityType == oldSelf.capacityType
           status:
-            description: InstanceTypeStatus is written by the provider.
+            description: OfferingStatus is written by the provider.
             properties:
               unavailable:
                 description: |-
-                  Unavailable lists offerings of this entry that failed to launch, until
-                  the given time.
-                items:
-                  description: UnavailableOffering marks one offering as unavailable
-                    until a given time.
-                  properties:
-                    capacityType:
-                      minLength: 1
-                      type: string
-                    message:
-                      type: string
-                    reason:
-                      description: Reason is a CamelCase reason, e.g. Stockout.
-                      type: string
-                    until:
-                      description: Until is when the offering may be tried again.
-                      format: date-time
-                      type: string
-                    zone:
-                      minLength: 1
-                      type: string
-                  required:
-                  - capacityType
-                  - until
-                  - zone
-                  type: object
-                type: array
-                x-kubernetes-list-type: atomic
+                  Unavailable says the offering failed to launch and when to try again.
+                  The solver skips the offering until then; nothing writes it before P5.
+                properties:
+                  message:
+                    type: string
+                  reason:
+                    description: Reason is a CamelCase reason, e.g. Stockout.
+                    type: string
+                  until:
+                    description: Until is when the offering may be tried again.
+                    format: date-time
+                    type: string
+                required:
+                - until
+                type: object
             type: object
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: name must be <pool>.<instanceType>.<zone>.<capacityType>
+          rule: self.metadata.name == self.spec.pool + '.' + self.spec.instanceType
+            + '.' + self.spec.zone + '.' + self.spec.capacityType
     served: true
     storage: true
     subresources:

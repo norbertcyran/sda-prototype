@@ -28,7 +28,7 @@ import (
 
 type ExpandedV1alpha1Interface interface {
 	RESTClient() rest.Interface
-	InstanceTypesGetter
+	OfferingsGetter
 }
 
 // ExpandedV1alpha1Client is used to interact with features provided by the expanded.sda.x-k8s.io group.
@@ -36,8 +36,8 @@ type ExpandedV1alpha1Client struct {
 	restClient rest.Interface
 }
 
-func (c *ExpandedV1alpha1Client) InstanceTypes() InstanceTypeInterface {
-	return newInstanceTypes(c)
+func (c *ExpandedV1alpha1Client) Offerings() OfferingInterface {
+	return newOfferings(c)
 }
 
 // NewForConfig creates a new ExpandedV1alpha1Client for the given config.
