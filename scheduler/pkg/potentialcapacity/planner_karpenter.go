@@ -412,7 +412,7 @@ func (p *karpenterPlanner) pinResolved(r *record, claim *sdav1alpha1.NodeClaim) 
 	if res == nil {
 		return
 	}
-	o := p.resolvedOffering(r, publishName(claim.Spec.Pool, res))
+	o := p.resolvedOffering(r, claim.Spec.Pool, res)
 	if o == nil {
 		return
 	}
@@ -427,16 +427,27 @@ func (p *karpenterPlanner) pinResolved(r *record, claim *sdav1alpha1.NodeClaim) 
 	r.claim.Offerings = []*karpentersolver.Offering{&resolved}
 }
 
-// resolvedOffering finds the offering a claim resolved to: in the claim's
-// own pool, whose DaemonSet groups its offerings index, or else in the
-// catalog's current one. Caller holds the store's lock.
-func (p *karpenterPlanner) resolvedOffering(r *record, name string) *karpentersolver.Offering {
-	for _, o := range r.claim.Pool.Offerings {
-		if o.Name() == name {
-			return o
+// resolvedOffering finds the offering a claim resolved to, by its instance
+// type, zone and capacity type: in the claim's own pool, whose DaemonSet
+// groups its offerings index, or else in the catalog's current one. Offerings
+// are matched by their fields, not their names, which carry no meaning.
+// Caller holds the store's lock.
+func (p *karpenterPlanner) resolvedOffering(r *record, pool string, res *sdav1alpha1.ResolvedOffering) *karpentersolver.Offering {
+	find := func(offerings []*karpentersolver.Offering) *karpentersolver.Offering {
+		for _, o := range offerings {
+			if s := &o.Object.Spec; s.InstanceType == res.InstanceType && s.Zone == res.Zone && s.CapacityType == res.CapacityType {
+				return o
+			}
 		}
+		return nil
 	}
-	return p.catalog.Offering(name)
+	if o := find(r.claim.Pool.Offerings); o != nil {
+		return o
+	}
+	if current := p.catalog.Pool(pool); current != nil {
+		return find(current.Offerings)
+	}
+	return nil
 }
 
 // restore rebuilds written claims after a restart from the NodeClaim lister
@@ -484,11 +495,6 @@ func (p *karpenterPlanner) restore(logger klog.Logger) {
 		p.pinResolved(r, claim)
 	}
 	logger.V(2).Info("Restored claims", "count", len(p.store.claims))
-}
-
-// publishName is the name of the Offering a NodeClaim resolved to.
-func publishName(pool string, res *sdav1alpha1.ResolvedOffering) string {
-	return pool + "." + res.InstanceType + "." + res.Zone + "." + res.CapacityType
 }
 
 // resourcesCover reports whether allocatable has at least the requested

@@ -145,8 +145,9 @@ func (p *Expanded) Desired() (map[string]*expandedv1alpha1.Offering, error) {
 	return desired, nil
 }
 
-// OfferingName is the name of the Offering of a pool, instance type, zone and
-// capacity type. Only the instance type may contain dots.
+// OfferingName is the name the provider gives the Offering of a pool,
+// instance type, zone and capacity type. It is a convention for readability;
+// nothing parses it.
 func OfferingName(pool, instanceType, zone, capacityType string) string {
 	return pool + "." + instanceType + "." + zone + "." + capacityType
 }

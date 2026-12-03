@@ -551,3 +551,22 @@ func TestPinResolvedUpdatesAllocatable(t *testing.T) {
 		t.Errorf("offerings %v, want s-4 with the reported 3500m", got)
 	}
 }
+
+// Offerings are found by their fields, whatever their names.
+func TestPinResolvedIgnoresOfferingNames(t *testing.T) {
+	o := instanceType("general", "s-4", 4, "0.2")
+	o.Name = "any-name"
+	pl, _, p, now := fixture{instanceTypes: []*expandedv1alpha1.Offering{o}}.karpenterPlugin(t, SolverKarpenterVerified)
+	name := writtenClaim(t, pl, p, now, testPod("first", "1"))
+	claim := p.store.claims[name].object.DeepCopy()
+	claim.ResourceVersion = "999999"
+	claim.Status = sdav1alpha1.NodeClaimStatus{
+		Phase:       sdav1alpha1.NodeClaimLaunched,
+		Allocatable: v1.ResourceList{v1.ResourceCPU: resource.MustParse("3500m")},
+		Resolved:    &sdav1alpha1.ResolvedOffering{InstanceType: "s-4", Zone: "zone-a", CapacityType: "on-demand"},
+	}
+	p.onClaimUpdate(klog.Background(), claim)
+	if got := p.store.claims[name].claim.Offerings; len(got) != 1 || got[0].Name() != "any-name" || got[0].Allocatable.Cpu().Cmp(resource.MustParse("3500m")) != 0 {
+		t.Errorf("offerings %v, want any-name with the reported 3500m", got)
+	}
+}

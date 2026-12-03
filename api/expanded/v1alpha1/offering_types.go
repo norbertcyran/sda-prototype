@@ -37,7 +37,6 @@ import (
 // +kubebuilder:printcolumn:name="Weight",type=string,JSONPath=`.spec.weight`
 // +kubebuilder:printcolumn:name="CPU",type=string,JSONPath=`.spec.allocatable.cpu`
 // +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.spec.allocatable.memory`
-// +kubebuilder:validation:XValidation:rule="self.metadata.name == self.spec.pool + '.' + self.spec.instanceType + '.' + self.spec.zone + '.' + self.spec.capacityType",message="name must be <pool>.<instanceType>.<zone>.<capacityType>"
 type Offering struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -50,31 +49,21 @@ type Offering struct {
 
 // OfferingSpec is everything the scheduler needs to build the node an
 // offering would produce.
-//
-// +kubebuilder:validation:XValidation:rule="self.pool == oldSelf.pool && self.instanceType == oldSelf.instanceType && self.zone == oldSelf.zone && self.capacityType == oldSelf.capacityType",message="pool, instanceType, zone and capacityType are immutable"
 type OfferingSpec struct {
 	// Pool is the capacity pool the offering belongs to.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=60
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Pool string `json:"pool"`
 
-	// InstanceType is the provider's instance type name. It may contain dots
-	// (m5.large); the other three parts of the name may not.
+	// InstanceType is the provider's instance type name.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=60
 	InstanceType string `json:"instanceType"`
 
 	// Zone matches topology.kubernetes.io/zone.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=60
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Zone string `json:"zone"`
 
 	// CapacityType matches sda.x-k8s.io/capacity-type, e.g. on-demand or spot.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=60
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	CapacityType string `json:"capacityType"`
 
 	// Labels are the labels every node of the instance type carries, including

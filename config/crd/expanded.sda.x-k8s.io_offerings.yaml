@@ -90,15 +90,10 @@ spec:
               capacityType:
                 description: CapacityType matches sda.x-k8s.io/capacity-type, e.g.
                   on-demand or spot.
-                maxLength: 60
                 minLength: 1
-                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
               instanceType:
-                description: |-
-                  InstanceType is the provider's instance type name. It may contain dots
-                  (m5.large); the other three parts of the name may not.
-                maxLength: 60
+                description: InstanceType is the provider's instance type name.
                 minLength: 1
                 type: string
               labels:
@@ -111,9 +106,7 @@ spec:
                 type: object
               pool:
                 description: Pool is the capacity pool the offering belongs to.
-                maxLength: 60
                 minLength: 1
-                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
               template:
                 description: |-
@@ -164,9 +157,7 @@ spec:
                 type: string
               zone:
                 description: Zone matches topology.kubernetes.io/zone.
-                maxLength: 60
                 minLength: 1
-                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
             required:
             - allocatable
@@ -177,10 +168,6 @@ spec:
             - weight
             - zone
             type: object
-            x-kubernetes-validations:
-            - message: pool, instanceType, zone and capacityType are immutable
-              rule: self.pool == oldSelf.pool && self.instanceType == oldSelf.instanceType
-                && self.zone == oldSelf.zone && self.capacityType == oldSelf.capacityType
           status:
             description: OfferingStatus is written by the provider.
             properties:
@@ -205,10 +192,6 @@ spec:
         required:
         - spec
         type: object
-        x-kubernetes-validations:
-        - message: name must be <pool>.<instanceType>.<zone>.<capacityType>
-          rule: self.metadata.name == self.spec.pool + '.' + self.spec.instanceType
-            + '.' + self.spec.zone + '.' + self.spec.capacityType
     served: true
     storage: true
     subresources:
