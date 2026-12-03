@@ -46,8 +46,8 @@ import (
 // claim for one pod.
 const maxFilterCalls = 64
 
-// karpenterPlanner plans pods of the expanded model with Karpenter's solver
-// (006 §2.4), on the claims of the store (006 §3).
+// karpenterPlanner plans pods of the expanded model with Karpenter's solver,
+// in one of two modes, on the claims of the store.
 type karpenterPlanner struct {
 	pl       *PotentialCapacity
 	store    *store
@@ -282,7 +282,7 @@ func (p *karpenterPlanner) newName() string {
 	}
 }
 
-// candidateFromOffering builds P1's Candidate, which the virtual node is made
+// candidateFromOffering builds the scan's Candidate, which the virtual node is made
 // from, for an Offering.
 func candidateFromOffering(o *karpentersolver.Offering) *Candidate {
 	spec := &o.Object.Spec

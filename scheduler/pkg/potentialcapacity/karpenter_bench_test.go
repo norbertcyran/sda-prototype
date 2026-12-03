@@ -16,7 +16,7 @@ limitations under the License.
 
 package potentialcapacity
 
-// P6 in-process benchmarks (006 §4.1). They run only with SDA_BENCH=1 (or
+// In-process benchmarks of both capacity models. They run only with SDA_BENCH=1 (or
 // SDA_KARPENTER_BENCH=1) and print markdown tables:
 //
 //	SDA_BENCH=1 go test -run 'TestBench' -timeout 0 -v ./scheduler/pkg/potentialcapacity/
@@ -25,7 +25,7 @@ package potentialcapacity
 // 10xnarrow,10xbroad,128xnarrow,1000xnarrow,128xbroad); SDA_BENCH_MAX_GIB
 // caps the memory a catalog may need (default 16).
 //
-// The catalog is NAP-sized: 44 families of 22 sizes (968 instance types), 4
+// The catalog is large-scale: 44 families of 22 sizes (968 instance types), 4
 // zones, on-demand and spot. A broad pool offers every type, a narrow one a
 // single family. The last fifth of the pools is tainted and labeled for
 // dedicated workloads. Two DaemonSets (150m) run on every node.
@@ -67,23 +67,23 @@ import (
 	"example.com/sda-prototype/scheduler/pkg/karpentersolver"
 )
 
-// Per-Offering memory, for the guard: JSON and decoded object measured in
-// Round 9 (r9_offering_size.txt), the solver's share measured by
-// TestBenchCatalog at 10 broad pools.
+// Per-Offering memory, for the guard: JSON and decoded object measured on
+// the benchmark catalog, the solver's share measured by TestBenchCatalog at
+// 10 broad pools.
 const (
 	benchJSONKiB    = 0.82
 	benchDecodedKiB = 2.7
 	benchSolverKiB  = 0.43
 )
 
-// benchScanAllPods is the largest catalog (in Offerings) on which P1's scan
+// benchScanAllPods is the largest catalog (in Offerings) on which the factorized scan
 // runs all 17 pods; beyond it, only the first two.
 const benchScanAllPods = 77440
 
 func benchEnabled(t *testing.T) {
 	t.Helper()
 	if os.Getenv("SDA_BENCH") != "1" && os.Getenv("SDA_KARPENTER_BENCH") != "1" {
-		t.Skip("set SDA_BENCH=1 to run the P6 benchmarks")
+		t.Skip("set SDA_BENCH=1 to run the benchmarks")
 	}
 }
 
@@ -233,7 +233,7 @@ type benchScenario struct {
 	pod  *v1.Pod
 }
 
-// scenarios are the 17 pods of Rounds 6 and 8, from easy to hard.
+// scenarios are the 17 test pods, from easy to hard.
 func (c benchCatalog) scenarios() []benchScenario {
 	cfg := c.cfg
 	lastZone := cfg.Zones[len(cfg.Zones)-1]
@@ -594,7 +594,7 @@ func benchKarpenter(t *testing.T, h *benchHandle, catalog *karpentersolver.Catal
 	return r
 }
 
-// benchScan plans the pod with P1's scan over the factorized objects. Each
+// benchScan plans the pod with the factorized scan. Each
 // run creates a NodeClaim through the fake client; it's forgotten after the
 // run, so the next one doesn't pack onto it.
 func benchScan(t *testing.T, h *benchHandle, sp *scanPlanner, pools int, candidates []*Candidate, pod *v1.Pod, state fwk.CycleState) *benchResult {
@@ -607,7 +607,7 @@ func benchScan(t *testing.T, h *benchHandle, sp *scanPlanner, pools int, candida
 		_ = client.Tracker().Delete(sdav1alpha1.SchemeGroupVersion.WithResource("nodeclaims"), "", name)
 		client.ClearActions()
 	}
-	r := &benchResult{method: "P1 scan (factorized)", pools: pools}
+	r := &benchResult{method: "factorized scan", pools: pools}
 	calls := h.filterCalls.Load()
 	name, _ := sp.plan(ctx, state, pod)
 	r.filter = h.filterCalls.Load() - calls
@@ -645,8 +645,8 @@ func benchScanCatalog(t *testing.T, source *factorizedSource) *Catalog {
 }
 
 // TestBenchSearch measures one PostFilter's search for a new claim, per pod:
-// both solver modes with and without memo, and P1's scan on the factorized
-// objects. Filter is the real TaintToleration, NodeAffinity and
+// both solver modes with and without memo, and the scan of the factorized
+// model. Filter is the real TaintToleration, NodeAffinity and
 // NodeResourcesFit plugins, plus benchZoneFilter.
 func TestBenchSearch(t *testing.T) {
 	benchEnabled(t)

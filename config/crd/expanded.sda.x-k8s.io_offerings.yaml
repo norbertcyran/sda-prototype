@@ -187,7 +187,7 @@ spec:
               unavailable:
                 description: |-
                   Unavailable says the offering failed to launch and when to try again.
-                  The solver skips the offering until then; nothing writes it before P5.
+                  The solver skips the offering until then. Nothing writes it yet.
                 properties:
                   message:
                     type: string

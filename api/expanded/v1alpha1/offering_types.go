@@ -114,7 +114,7 @@ type NodeTemplate struct {
 // OfferingStatus is written by the provider.
 type OfferingStatus struct {
 	// Unavailable says the offering failed to launch and when to try again.
-	// The solver skips the offering until then; nothing writes it before P5.
+	// The solver skips the offering until then. Nothing writes it yet.
 	// +optional
 	Unavailable *Unavailability `json:"unavailable,omitempty"`
 }

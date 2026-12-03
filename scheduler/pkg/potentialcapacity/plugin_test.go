@@ -127,7 +127,7 @@ func addRequests(total v1.ResourceList, pod *v1.Pod) {
 }
 
 // fixture describes a plugin under test. Potential capacity is given as
-// expanded Offerings, which the factorized model is built from for P1's scan.
+// expanded Offerings, which the factorized model is built from for the scan.
 type fixture struct {
 	instanceTypes []*expandedv1alpha1.Offering
 	claims        []*sdav1alpha1.NodeClaim

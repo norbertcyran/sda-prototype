@@ -29,7 +29,7 @@ import (
 	"example.com/sda-prototype/scheduler/pkg/karpentersolver"
 )
 
-// claimState is where a claim of the store is in its life (006 §3.1).
+// claimState is where a claim of the store is in its life.
 type claimState int
 
 const (

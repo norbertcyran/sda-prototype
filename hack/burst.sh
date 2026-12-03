@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs a burst of pods against kind + kwok and records how long it takes to
 # order nodes and bind the pods, how many nodes are ordered, how often pods
-# are retried and how many API writes it costs (006 §4.2). Results go to
+# are retried and how many API writes it costs. Results go to
 # hack/out/burst-<solver>-gate-<on|off>-<pods>.md as one markdown table.
 #
 #   hack/burst.sh

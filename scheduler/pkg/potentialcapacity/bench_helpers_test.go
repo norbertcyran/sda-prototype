@@ -16,7 +16,7 @@ limitations under the License.
 
 package potentialcapacity
 
-// Helpers shared by the P6 benchmarks and the equivalence test: a plugin
+// Helpers shared by the benchmarks and the equivalence test: a plugin
 // whose Filter is the real TaintToleration, NodeAffinity and NodeResourcesFit
 // plugins, with either model's planner.
 
@@ -187,7 +187,7 @@ func newFactorizedSource(t *testing.T, objects *publish.FactorizedObjects) *fact
 	}
 }
 
-// useScan makes the plugin plan with P1's scan over the factorized source.
+// useScan makes the plugin plan with the factorized scan.
 func useScan(pl *PotentialCapacity, source *factorizedSource) *scanPlanner {
 	pl.args.CapacityModel = ModelFactorized
 	pl.source = source

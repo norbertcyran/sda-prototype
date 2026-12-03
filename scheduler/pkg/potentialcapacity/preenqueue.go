@@ -70,8 +70,8 @@ func (pl *PotentialCapacity) gatingClaim(pod *v1.Pod) string {
 // nodeReadyInInformer reports whether a claim's node exists and is Ready. Its
 // allocatable isn't compared with the claim's requests: a node that came up
 // smaller than promised (S6) must let its pods through so that Filter rejects
-// it and they plan again. Telling late extended resources from such a
-// shortfall is P5's.
+// it and they plan again. Telling late extended resources, such as GPUs,
+// from such a shortfall is left for later.
 func (pl *PotentialCapacity) nodeReadyInInformer(name string) bool {
 	node, err := pl.nodes.Get(name)
 	return err == nil && nodeReady(node)

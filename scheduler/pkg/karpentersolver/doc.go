@@ -16,8 +16,7 @@ limitations under the License.
 
 // Package karpentersolver is Karpenter's provisioning solver, mirrored from
 // sigs.k8s.io/karpenter v1.14.1 and adapted to a flat list of Offerings (one
-// per pool, instance type, zone and capacity type). See
-// .design/converged/006-expanded-offering-karpenter-spec.md §2.
+// per pool, instance type, zone and capacity type).
 //
 // There is no dependency on sigs.k8s.io/karpenter: the code is copied.
 // samber/lo is replaced by slices/maps, multierr by errors.Join,
@@ -85,12 +84,13 @@ limitations under the License.
 //     define every well-known key (DoesNotExist when absent), whereas an
 //     Offering only carries the keys it sets. The DaemonSet test does the same.
 //   - Catalog.Memo caches the label test per shared Requirements within one call.
-//   - A Frozen (written) claim applies the join rule of spec §3.3 in CanAdd and
-//     keeps its requirements in Add.
+//   - A Frozen (written) claim applies a join rule in CanAdd: a pod may join
+//     only if it excludes no offering that has room. Add keeps its
+//     requirements, which are immutable once written.
 //   - DaemonOverhead takes the minimum over the survivors' groups (Karpenter's
 //     addDaemonRequests) or the maximum. Unlike Karpenter, a group with no
 //     overhead makes the minimum empty instead of being skipped.
-//   - NodeClaimSpec is new (spec §2.5), with Karpenter's bound of 600 instance types.
+//   - NodeClaimSpec is new, with Karpenter's bound of 600 instance types.
 //   - RemovePod is new.
 //
 // solver.go: Solve, the queue, existing nodes, limits and parallelizeUntil

@@ -138,7 +138,7 @@ func (c *Claim) CanAdd(pod *v1.Pod, data *PodData, hardTaintsOnly bool) (Require
 		return nil, nil, err
 	}
 	if c.Frozen {
-		// Join rule (spec §3.3): the pod may not exclude any offering that
+		// Join rule: the pod may not exclude any offering that
 		// has room, or the provider's choice could change.
 		if fit := c.Fit(data.Requests); len(remaining) != len(fit) {
 			return nil, nil, frozenError{claim: c.Name, kept: len(remaining), fit: len(fit)}
@@ -228,7 +228,7 @@ func (c *Claim) DaemonOverhead(largest bool) v1.ResourceList {
 	return result
 }
 
-// NodeClaimSpec builds the NodeClaim's spec (spec §2.5): instance types,
+// NodeClaimSpec builds the NodeClaim's spec: instance types,
 // zones and capacity types of the survivors in order, every key a pod added,
 // the pool's labels and taints, and the requests plus the DaemonSet overhead.
 func (c *Claim) NodeClaimSpec(largest bool) sdav1alpha1.NodeClaimSpec {

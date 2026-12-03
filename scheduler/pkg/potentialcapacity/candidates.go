@@ -34,8 +34,8 @@ type CandidateSource interface {
 	Catalog() (*Catalog, error)
 }
 
-// Catalog is potential capacity as the four lists the simple index works on
-// (004a §3.4): instance types, places (zone and capacity type), offerings (an
+// Catalog is potential capacity as four lists, the ones an index of possible
+// nodes works on: instance types, places (zone and capacity type), offerings (an
 // instance type at some places, with a price) and pools (labels, taints,
 // allowed places and, per instance type, allocatable). A possible node is a
 // pool, an instance type the pool offers and a place both allow. Prices

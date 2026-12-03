@@ -96,7 +96,7 @@ type Catalog struct {
 	// Now is the clock for Offering.status.unavailable.
 	Now func() time.Time
 	// Memo caches the label test per shared Requirements within one
-	// CanAdd/Fit call (spec §2.3), so it runs once per distinct label set.
+	// CanAdd/Fit call, so it runs once per distinct label set.
 	Memo bool
 
 	objects    map[string]map[string]*expandedv1alpha1.Offering // pool -> object name -> object

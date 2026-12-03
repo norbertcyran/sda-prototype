@@ -45,7 +45,7 @@ import (
 const equivalenceSeed = 20261127
 
 // TestKarpenterVerifiedCostsWhatScanFinds checks karpenter-verified against
-// P1's scan on random catalogs, with the real Filter plugins: for every pod,
+// the factorized scan on random catalogs, with the real Filter plugins: for every pod,
 // the offering the new claim would launch (its first survivor) must cost
 // what the scan's NodeClaim costs, and one finds a node exactly when the
 // other does. Both models are rendered from one config.Config by the

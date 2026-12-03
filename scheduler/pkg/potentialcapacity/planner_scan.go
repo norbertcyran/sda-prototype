@@ -33,7 +33,7 @@ type planner interface {
 	plan(ctx context.Context, state fwk.CycleState, pod *v1.Pod) (claimName string, status *fwk.Status)
 }
 
-// scanPlanner is P1's search, used for the factorized model: pack the pod
+// scanPlanner is the search of the factorized model: pack the pod
 // onto a written claim that pins its offering, or create a claim for the
 // cheapest candidate of the catalog that passes Filter.
 type scanPlanner struct {

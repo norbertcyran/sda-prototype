@@ -43,7 +43,7 @@ const (
 )
 
 // runCreator writes held claims once they stop changing, and patches the
-// requests of written claims that pods joined or left (006 §3.4).
+// requests of written claims that pods joined or left.
 func (p *karpenterPlanner) runCreator(ctx context.Context) {
 	logger := klog.FromContext(ctx).WithName("creator")
 	writes := make(chan struct{}, maxConcurrentWrites)
@@ -110,8 +110,8 @@ func (p *karpenterPlanner) due() ([]*sdav1alpha1.NodeClaim, []requestsPatch) {
 	return creates, patches
 }
 
-// nodeClaimFor builds the NodeClaim of a claim (006 §2.5). Caller holds the
-// store's lock.
+// nodeClaimFor builds the NodeClaim of a claim. Caller holds the store's
+// lock.
 func (p *karpenterPlanner) nodeClaimFor(r *record) *sdav1alpha1.NodeClaim {
 	claim := &sdav1alpha1.NodeClaim{
 		ObjectMeta: metav1.ObjectMeta{
