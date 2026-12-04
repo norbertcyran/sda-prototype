@@ -99,9 +99,6 @@ type Args struct {
 	// HoldMax: a held claim is written at the latest this long after it was
 	// opened. Default: 1.5s. Both zero: claims are written at once.
 	HoldMax metav1.Duration `json:"holdMax,omitempty"`
-	// Memo runs the solver's label test once per distinct label set within a
-	// check instead of once per offering. Default: false.
-	Memo bool `json:"memo,omitempty"`
 }
 
 func defaultArgs() Args {
@@ -184,7 +181,7 @@ func New(ctx context.Context, obj runtime.Object, h fwk.Handle) (fwk.Plugin, err
 		if args.Solver != SolverKarpenterVerified && args.Solver != SolverKarpenterPure {
 			return nil, fmt.Errorf("unknown solver %q, supported: %q, %q", args.Solver, SolverKarpenterVerified, SolverKarpenterPure)
 		}
-		pl.karpenter = newKarpenterPlanner(pl, args.Solver == SolverKarpenterVerified, args.Memo)
+		pl.karpenter = newKarpenterPlanner(pl, args.Solver == SolverKarpenterVerified)
 		pl.planner = pl.karpenter
 		if err := pl.karpenter.watch(factory.Expanded().V1alpha1().Offerings().Informer(), h.SharedInformerFactory().Apps().V1().DaemonSets().Informer()); err != nil {
 			return nil, err

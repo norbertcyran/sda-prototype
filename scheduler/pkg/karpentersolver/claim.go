@@ -23,7 +23,6 @@ import (
 	"maps"
 	"slices"
 	"time"
-	"unsafe"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -304,10 +303,6 @@ func (c *Claim) filterOfferings(requirements Requirements, requests v1.ResourceL
 	ferr := offeringFilterError{requirements: requirements, requests: requests, total: len(c.Offerings)}
 	mustExist := mustExistKeys(c.Pool, requirements)
 	totals := c.newTotals(requests)
-	var memo map[unsafe.Pointer]bool
-	if c.Pool.catalog != nil && c.Pool.catalog.Memo {
-		memo = map[unsafe.Pointer]bool{}
-	}
 	now := c.now()
 	var remaining []*Offering
 	for _, o := range c.Offerings {
@@ -315,17 +310,7 @@ func (c *Claim) filterOfferings(requirements Requirements, requests v1.ResourceL
 			ferr.unavailable++
 			continue
 		}
-		var compatible bool
-		if memo != nil {
-			id := mapID(o.Requirements)
-			var ok bool
-			if compatible, ok = memo[id]; !ok {
-				compatible = matchesOffering(o, requirements, mustExist)
-				memo[id] = compatible
-			}
-		} else {
-			compatible = matchesOffering(o, requirements, mustExist)
-		}
+		compatible := matchesOffering(o, requirements, mustExist)
 		// Once some offering is known to fit, an incompatible one need not
 		// be sized: the error would read the same.
 		var fits bool

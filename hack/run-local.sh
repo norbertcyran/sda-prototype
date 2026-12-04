@@ -9,7 +9,6 @@
 #   SOLVER               expanded model's solver: karpenter-verified (default) or karpenter-pure
 #   PRE_ENQUEUE_GATE     true (default) or false
 #   HOLD_IDLE, HOLD_MAX  how long claims are held before they are written (default: 150ms, 1.5s)
-#   MEMO                 memoize the solver's label test per label set: false (default) or true
 #   KUBE_API_QPS, KUBE_API_BURST  client rate limits of the scheduler and provider (default: 200, 400)
 #   PROVIDER_CONFIG      provider config file (default: provider/config/demo.yaml)
 #   SCHEDULER_VERBOSITY  scheduler log verbosity (default: 2)
@@ -22,7 +21,6 @@ SOLVER="${SOLVER:-karpenter-verified}"
 PRE_ENQUEUE_GATE="${PRE_ENQUEUE_GATE:-true}"
 HOLD_IDLE="${HOLD_IDLE:-150ms}"
 HOLD_MAX="${HOLD_MAX:-1.5s}"
-MEMO="${MEMO:-false}"
 KUBE_API_QPS="${KUBE_API_QPS:-200}"
 KUBE_API_BURST="${KUBE_API_BURST:-400}"
 PROVIDER_CONFIG="${PROVIDER_CONFIG:-${REPO_ROOT}/provider/config/demo.yaml}"
@@ -59,10 +57,10 @@ start() {
 
   sed -e "s|__KUBECONFIG__|${KUBECONFIG}|" -e "s|__CAPACITY_MODEL__|${CAPACITY_MODEL}|" \
     -e "s|__SOLVER__|${SOLVER}|" -e "s|__PRE_ENQUEUE_GATE__|${PRE_ENQUEUE_GATE}|" \
-    -e "s|__HOLD_IDLE__|${HOLD_IDLE}|" -e "s|__HOLD_MAX__|${HOLD_MAX}|" -e "s|__MEMO__|${MEMO}|" \
+    -e "s|__HOLD_IDLE__|${HOLD_IDLE}|" -e "s|__HOLD_MAX__|${HOLD_MAX}|" \
     -e "s|__KUBE_API_QPS__|${KUBE_API_QPS}|" -e "s|__KUBE_API_BURST__|${KUBE_API_BURST}|" \
     "${REPO_ROOT}/scheduler/config/scheduler-config.yaml" >"${DEV_DIR}/scheduler-config.yaml"
-  log "Scheduler: capacityModel=${CAPACITY_MODEL} solver=${SOLVER} preEnqueueGate=${PRE_ENQUEUE_GATE} hold=${HOLD_IDLE}/${HOLD_MAX} memo=${MEMO}"
+  log "Scheduler: capacityModel=${CAPACITY_MODEL} solver=${SOLVER} preEnqueueGate=${PRE_ENQUEUE_GATE} hold=${HOLD_IDLE}/${HOLD_MAX}"
 
   # kwok manages only nodes annotated by the provider; the lease keeps them Ready.
   start_component kwok kwok \

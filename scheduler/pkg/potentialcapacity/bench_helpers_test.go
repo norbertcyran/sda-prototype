@@ -209,14 +209,14 @@ func newSolverCatalog(offerings []*expandedv1alpha1.Offering, daemonSets []*apps
 }
 
 // useKarpenter makes the plugin plan with the expanded model's planner on a
-// prepared catalog, which several plugins may share; memo is the catalog's.
+// prepared catalog, which several plugins may share.
 func useKarpenter(pl *PotentialCapacity, catalog *karpentersolver.Catalog, verified bool) *karpenterPlanner {
 	pl.args.CapacityModel = ModelExpanded
 	pl.args.Solver = SolverKarpenterPure
 	if verified {
 		pl.args.Solver = SolverKarpenterVerified
 	}
-	p := newKarpenterPlanner(pl, verified, catalog.Memo)
+	p := newKarpenterPlanner(pl, verified)
 	p.catalog = catalog
 	pl.karpenter, pl.planner = p, p
 	return p

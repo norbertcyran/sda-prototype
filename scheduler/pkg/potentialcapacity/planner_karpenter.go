@@ -61,10 +61,8 @@ type karpenterPlanner struct {
 	createFailures atomic.Int64
 }
 
-func newKarpenterPlanner(pl *PotentialCapacity, verified, memo bool) *karpenterPlanner {
-	catalog := karpentersolver.NewCatalog()
-	catalog.Memo = memo
-	return &karpenterPlanner{pl: pl, store: pl.inflight, catalog: catalog, verified: verified, now: time.Now}
+func newKarpenterPlanner(pl *PotentialCapacity, verified bool) *karpenterPlanner {
+	return &karpenterPlanner{pl: pl, store: pl.inflight, catalog: karpentersolver.NewCatalog(), verified: verified, now: time.Now}
 }
 
 // watch feeds the catalog from the Offering and DaemonSet informers. The

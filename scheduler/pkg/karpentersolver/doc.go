@@ -83,7 +83,6 @@ limitations under the License.
 //     the offering, to be NotIn or DoesNotExist: Karpenter's instance types
 //     define every well-known key (DoesNotExist when absent), whereas an
 //     Offering only carries the keys it sets. The DaemonSet test does the same.
-//   - Catalog.Memo caches the label test per shared Requirements within one call.
 //   - A Frozen (written) claim applies a join rule in CanAdd: a pod may join
 //     only if it excludes no offering that has room. Add keeps its
 //     requirements, which are immutable once written.

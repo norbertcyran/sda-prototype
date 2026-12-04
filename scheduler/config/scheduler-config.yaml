@@ -30,4 +30,3 @@ profiles:
       preEnqueueGate: __PRE_ENQUEUE_GATE__
       holdIdle: __HOLD_IDLE__
       holdMax: __HOLD_MAX__
-      memo: __MEMO__

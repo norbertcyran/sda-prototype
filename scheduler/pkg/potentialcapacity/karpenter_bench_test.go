@@ -560,16 +560,12 @@ func benchVisits(catalog *karpentersolver.Catalog, pod *v1.Pod, verified bool) (
 
 // benchKarpenter plans the pod with one solver mode on a fresh store, and
 // measures plan from an empty store: the claim is dropped after each run.
-func benchKarpenter(t *testing.T, h *benchHandle, catalog *karpentersolver.Catalog, daemonSets []*appsv1.DaemonSet, pod *v1.Pod, state fwk.CycleState, verified, memo bool) *benchResult {
+func benchKarpenter(t *testing.T, h *benchHandle, catalog *karpentersolver.Catalog, daemonSets []*appsv1.DaemonSet, pod *v1.Pod, state fwk.CycleState, verified bool) *benchResult {
 	t.Helper()
 	ctx := context.Background()
-	catalog.Memo = memo
 	pl := newBenchPlugin(t, h, daemonSets)
 	p := useKarpenter(pl, catalog, verified)
 	r := &benchResult{method: map[bool]string{false: SolverKarpenterPure, true: SolverKarpenterVerified}[verified]}
-	if memo {
-		r.method += " + memo"
-	}
 	calls := h.filterCalls.Load()
 	name, _ := p.plan(ctx, state, pod)
 	r.filter = h.filterCalls.Load() - calls
@@ -645,8 +641,7 @@ func benchScanCatalog(t *testing.T, source *factorizedSource) *Catalog {
 }
 
 // TestBenchSearch measures one PostFilter's search for a new claim, per pod:
-// both solver modes with and without memo, and the scan of the factorized
-// model. Filter is the real TaintToleration, NodeAffinity and
+// both solver modes and the scan of the factorized model. Filter is the real TaintToleration, NodeAffinity and
 // NodeResourcesFit plugins, plus benchZoneFilter.
 func TestBenchSearch(t *testing.T) {
 	benchEnabled(t)
@@ -671,24 +666,14 @@ func TestBenchSearch(t *testing.T) {
 		for i, scenario := range c.scenarios() {
 			pod := scenario.pod
 			state := h.preFilter(pod)
-			var results []*benchResult
-			for _, verified := range []bool{false, true} {
-				for _, memo := range []bool{false, true} {
-					results = append(results, benchKarpenter(t, h, catalog, daemonSets, pod, state, verified, memo))
-				}
-			}
-			catalog.Memo = false
-			pure, verified := results[0], results[2]
+			pure := benchKarpenter(t, h, catalog, daemonSets, pod, state, false)
+			verified := benchKarpenter(t, h, catalog, daemonSets, pod, state, true)
+			results := []*benchResult{pure, verified}
 			if pure.found && verified.found && pure.price != verified.price {
 				pure.notes = append(pure.notes, "karpenter-verified: "+verified.answer())
 			}
 			if pure.found != verified.found {
 				pure.notes = append(pure.notes, "karpenter-verified: "+verified.answer())
-			}
-			for _, memo := range []*benchResult{results[1], results[3]} {
-				if memo.answer() != results[slices.Index(results, memo)-1].answer() {
-					t.Errorf("%s/%s: %s found %s, without memo %s", c.name, scenario.name, memo.method, memo.answer(), results[slices.Index(results, memo)-1].answer())
-				}
 			}
 			if i < scanPods {
 				scan := benchScan(t, h, sp, len(scanCatalog.Pools), candidates, pod, state)

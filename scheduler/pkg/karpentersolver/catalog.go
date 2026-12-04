@@ -71,7 +71,7 @@ type Pool struct {
 
 	// keys are the label keys the pool's offerings and template set.
 	keys sets.Set[string]
-	// catalog supplies Now and Memo; nil for a hand-built pool.
+	// catalog supplies Now; nil for a hand-built pool.
 	catalog *Catalog
 }
 
@@ -95,9 +95,6 @@ type Catalog struct {
 	WellKnown sets.Set[string]
 	// Now is the clock for Offering.status.unavailable.
 	Now func() time.Time
-	// Memo caches the label test per shared Requirements within one
-	// CanAdd/Fit call, so it runs once per distinct label set.
-	Memo bool
 
 	objects    map[string]map[string]*expandedv1alpha1.Offering // pool -> object name -> object
 	poolOf     map[string]string                                // object name -> pool

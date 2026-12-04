@@ -806,36 +806,6 @@ func TestNewClaimOptions(t *testing.T) {
 	}
 }
 
-func TestMemoMatchesPlainFilter(t *testing.T) {
-	var objs []*expandedv1alpha1.Offering
-	for _, pool := range []string{"a", "b"} {
-		for _, it := range []string{"s-1", "s-2", "s-4"} {
-			for _, z := range []string{"z1", "z2", "z3"} {
-				for _, ct := range []string{onDemand, spot} {
-					objs = append(objs, newOffering(pool, it, z, ct, "1", it[2:]))
-				}
-			}
-		}
-	}
-	plain := newCatalog(objs...)
-	memo := newCatalog(objs...)
-	memo.Memo = true
-	for _, p := range []*v1.Pod{
-		newPod("p1", "1"),
-		newPod("p2", "1500m", withRequired(v1.LabelTopologyZone, v1.NodeSelectorOpNotIn, "z1")),
-		newPod("p3", "3", withNodeSelector(sdav1alpha1.LabelCapacityType, spot)),
-		newPod("p4", "1", withNodeSelector("gpu", "true")),
-	} {
-		for _, pool := range []string{"a", "b"} {
-			_, want, wantErr := NewClaim("nc", plain.Pool(pool), plain.WellKnown).CanAdd(p, NewPodData(p, false), false)
-			_, got, gotErr := NewClaim("nc", memo.Pool(pool), memo.WellKnown).CanAdd(p, NewPodData(p, false), false)
-			if !slices.Equal(names(got), names(want)) || (gotErr == nil) != (wantErr == nil) {
-				t.Errorf("%s on %s: memo %v/%v, plain %v/%v", p.Name, pool, names(got), gotErr, names(want), wantErr)
-			}
-		}
-	}
-}
-
 func TestHandBuiltOfferingHasNoOverhead(t *testing.T) {
 	c := NewCatalog()
 	c.Upsert(newOffering("a", "s-2", "z1", onDemand, "1", "2"))

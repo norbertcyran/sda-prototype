@@ -43,7 +43,7 @@ func (f fixture) karpenterPlugin(t *testing.T, solver string) (*PotentialCapacit
 	pl, client := f.plugin(t)
 	pl.source = nil
 	pl.args.Solver = solver
-	p := newKarpenterPlanner(pl, solver == SolverKarpenterVerified, false)
+	p := newKarpenterPlanner(pl, solver == SolverKarpenterVerified)
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	p.now = func() time.Time { return now }
 	p.catalog.Now = p.now
